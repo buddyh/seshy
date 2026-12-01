@@ -124,6 +124,18 @@ Results combine relevance and recency by default. Use `--sort recent` for newest
 or `--literal` and `--regex` to search raw records. Each hit includes an excerpt and the native
 command to resume the session. JSON is the default when piped.
 
+### `seshy view` — read a conversation window
+
+```sh
+seshy view <id> --around '"rate limiter" retry' -C 3 -o json
+seshy view <id> -C 3                     # latest turn and three preceding turns
+```
+
+Use a full ID from a search result, a unique prefix, or `agent:id` to resolve an ambiguous ID.
+`--around` uses the same terms and quoted phrases as search and selects the first matching turn.
+Search excerpts, search previews, and view text redact common credentials by default. Use `--raw`
+to include them in the output.
+
 ### `seshy sessions` — the full index
 
 `seshy sessions` prints every discovered session across all agents and directories as JSON

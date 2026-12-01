@@ -135,6 +135,9 @@ func ReadOpenCodeTranscript(s Session, o TranscriptOptions) (TranscriptPage, err
 			}
 			text = matched
 		}
+		if o.redactOutput {
+			text = redactText(text)
+		}
 		remaining := o.MaxChars - chars
 		if o.Tail {
 			// Recent view keeps the newest messages: clip each one, then drop the

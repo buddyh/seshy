@@ -45,6 +45,7 @@ type TranscriptOptions struct {
 	MaxBytes     int64
 	Tail         bool
 	LiteralQuery string
+	redactOutput bool
 }
 
 // ReadJSONLTranscript reads bounded conversation text from a selected transcript.

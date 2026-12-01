@@ -40,7 +40,7 @@ func TestSearchTermModesAndNoise(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, hits := searchOne(s, q, false)
+			got, hits := searchOne(s, q, false, false)
 			if tt.want == "" {
 				if hits != 0 {
 					t.Errorf("unexpected match: %q", got)
