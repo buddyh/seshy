@@ -135,6 +135,10 @@ func ReadOpenCodeTranscript(s Session, o TranscriptOptions) (TranscriptPage, err
 			}
 			text = matched
 		}
+		var viewMatch, viewTruncated bool
+		if o.formatViewText != nil {
+			text, viewMatch, viewTruncated = o.formatViewText(text)
+		}
 		remaining := o.MaxChars - chars
 		if o.Tail {
 			// Recent view keeps the newest messages: clip each one, then drop the
@@ -150,7 +154,7 @@ func ReadOpenCodeTranscript(s Session, o TranscriptOptions) (TranscriptPage, err
 			text = string(runes[:remaining])
 			p.Warnings = appendOnce(p.Warnings, "Message text was clipped to the output budget.")
 		}
-		p.Messages = append(p.Messages, TranscriptMessage{Role: role, Text: text, MessageID: r.id, Timestamp: time.UnixMilli(r.ts).UTC().Format(time.RFC3339), Truncated: clipped})
+		p.Messages = append(p.Messages, TranscriptMessage{Role: role, Text: text, MessageID: r.id, Timestamp: time.UnixMilli(r.ts).UTC().Format(time.RFC3339), Truncated: clipped || viewTruncated, viewMatch: viewMatch})
 		chars += len([]rune(text))
 		if o.Tail {
 			for len(p.Messages) > 1 && chars > o.MaxChars {

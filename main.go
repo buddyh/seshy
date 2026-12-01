@@ -246,7 +246,7 @@ func main() {
 
 	attachTimeFlags(sessionsCmd)
 
-	var flagISearch, flagRegex, flagLiteral bool
+	var flagISearch, flagRegex, flagLiteral, flagSearchRaw bool
 	var flagSearchSort string
 	searchCmd := &cobra.Command{
 		Use:   "search <pattern> [path]",
@@ -268,6 +268,7 @@ func main() {
 				IgnoreCase: flagISearch,
 				Regex:      flagRegex,
 				Literal:    flagLiteral,
+				Raw:        flagSearchRaw,
 				Sort:       flagSearchSort,
 				Sub:        flagAll,
 				Limit:      flagNum,
@@ -291,9 +292,37 @@ func main() {
 	searchCmd.Flags().BoolVarP(&flagISearch, "ignore-case", "i", false, "ignore case in --literal and --regex (term search already ignores it)")
 	searchCmd.Flags().BoolVar(&flagRegex, "regex", false, "treat the pattern as a regular expression")
 	searchCmd.Flags().BoolVar(&flagLiteral, "literal", false, "match the pattern as one literal substring")
+	searchCmd.Flags().BoolVar(&flagSearchRaw, "raw", false, "include credentials in excerpts and previews")
 	searchCmd.Flags().StringVar(&flagSearchSort, "sort", "relevance", "sort by relevance or recent")
 
 	attachTimeFlags(searchCmd)
+
+	var flagViewAround string
+	var flagViewContext int
+	var flagViewRaw bool
+	viewCmd := &cobra.Command{
+		Use:   "view <id>",
+		Short: "Show conversation turns around a match or the latest turn",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			scope := agents.CollectOpts{Agent: flagAgent, Sub: flagAll}
+			if flagCwd != "" {
+				scope.Dir = resolveTarget(nil)
+			}
+			view, err := agents.View(agents.ViewOpts{
+				ID: args[0], Around: flagViewAround, Context: flagViewContext, Scope: scope, Raw: flagViewRaw,
+			})
+			if err != nil {
+				return err
+			}
+			return render.View(os.Stdout, view, pickFormat())
+		},
+	}
+	viewCmd.Flags().StringVar(&flagViewAround, "around", "", "anchor on the first turn matching these search terms")
+	viewCmd.Flags().IntVarP(&flagViewContext, "context", "C", 3, "number of turns before and after the anchor")
+	viewCmd.Flags().BoolVar(&flagViewRaw, "raw", false, "include credentials in conversation turns")
+	// Shadow the inherited shorthand so -C selects context on view.
+	viewCmd.Flags().StringVar(&flagCwd, "cwd", "", "scope to a project directory")
 
 	configCmd := &cobra.Command{
 		Use:   "config",
@@ -348,7 +377,7 @@ func main() {
 	}
 	configCmd.AddCommand(configSetCmd)
 
-	root.AddCommand(listCmd, summaryCmd, lastCmd, allCmd, sessionsCmd, searchCmd, configCmd, wrappedCmd, newRetentionCmd(), newMCPCommand())
+	root.AddCommand(listCmd, summaryCmd, lastCmd, allCmd, sessionsCmd, searchCmd, viewCmd, configCmd, wrappedCmd, newRetentionCmd(), newMCPCommand())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)

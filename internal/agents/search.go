@@ -31,6 +31,7 @@ type SearchOpts struct {
 	Agent      string
 	IgnoreCase bool // default term matching always ignores case
 	Regex      bool
+	Raw        bool
 	Literal    bool
 	Sort       string // "relevance" (default) or "recent"
 	Limit      int    // 0 = all
@@ -58,7 +59,7 @@ func Search(o SearchOpts) ([]Match, error) {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			snippet, hits := searchOne(s, q, recent)
+			snippet, hits := searchOne(s, q, recent, o.Raw)
 			if hits == 0 {
 				return
 			}
@@ -70,6 +71,9 @@ func Search(o SearchOpts) ([]Match, error) {
 				score += 3
 			}
 			score += 2 * math.Exp2(-max(0, now.Sub(s.Mtime).Hours())/(14*24))
+			if !o.Raw {
+				s.Preview = redactText(s.Preview)
+			}
 			out[i] = Match{Session: s, Snippet: snippet, score: score}
 		})
 	}
@@ -93,12 +97,12 @@ func Search(o SearchOpts) ([]Match, error) {
 	return matches, nil
 }
 
-func searchOne(s Session, q searchQuery, recent bool) (string, int) {
+func searchOne(s Session, q searchQuery, recent, raw bool) (string, int) {
 	// SQLite-backed stores use the already-loaded title.
 	matchTitle := func() (string, int) {
 		if s.Preview != "" {
 			if pos := q.index([]byte(s.Preview)); pos >= 0 {
-				return excerpt(s.Preview, pos), 1
+				return searchExcerpt(s.Preview, pos, false, raw), 1
 			}
 		}
 		return "", 0
@@ -145,10 +149,11 @@ func searchOne(s Session, q searchQuery, recent bool) (string, int) {
 			continue
 		}
 		if hits == 0 {
-			if text == "" {
+			encoded := text == ""
+			if encoded {
 				text = string(line)
 			}
-			snippet = excerpt(text, pos)
+			snippet = searchExcerpt(text, pos, encoded, raw)
 		}
 		hits++
 		// Cap the hit-count bonus so repeated transcripts cannot dominate.
@@ -202,12 +207,22 @@ func excerpt(line string, idx int) string {
 	return w
 }
 
-var unescape = strings.NewReplacer(`\n`, " ", `\t`, " ", `\r`, " ", `\"`, `"`, `\\`, `\`)
+// searchExcerpt redacts before clipping so partial credentials cannot escape.
+func searchExcerpt(text string, pos int, encoded, raw bool) string {
+	if encoded {
+		if !raw {
+			text, pos = redactRawFields(text, pos)
+		}
+		text, pos = decodeExcerpt(text, pos)
+	}
+	if !raw {
+		text, pos = redactExcerpt(text, pos)
+	}
+	return excerpt(text, pos)
+}
 
-// clean unescapes common JSON string escapes and flattens whitespace/control
-// chars so a raw JSONL line reads as plain text in an excerpt.
+// clean flattens whitespace and removes control characters from an excerpt.
 func clean(s string) string {
-	s = unescape.Replace(s)
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\t' || r == '\n' || r == '\r':
