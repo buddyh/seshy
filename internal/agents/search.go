@@ -24,6 +24,7 @@ type Match struct {
 
 // SearchOpts configures a content search across sessions.
 type SearchOpts struct {
+	Window     TimeWindow
 	Pattern    string
 	Dir        string // "" = every directory on the machine
 	Sub        bool
@@ -48,15 +49,12 @@ func Search(o SearchOpts) ([]Match, error) {
 	}
 	recent := o.Sort == "recent"
 
-	sessions := gather(0, 0, false, func(c collector) []Session { return c(o.Dir, o.Sub, o.Dir == "") })
+	sessions := CollectFiltered(CollectOpts{Dir: o.Dir, Sub: o.Sub, Agent: o.Agent, Window: o.Window}, 0, false)
 	now := time.Now()
 	out := make([]Match, len(sessions))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 24)
 	for i, s := range sessions {
-		if o.Agent != "" && s.Tool != o.Agent {
-			continue
-		}
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
