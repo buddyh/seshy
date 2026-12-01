@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,6 +71,52 @@ func TestViewContextAndRedaction(t *testing.T) {
 	}
 }
 
+func TestOpenCodeViewMatchesBeforeClippingAndRedaction(t *testing.T) {
+	oldHome := store.Home
+	store.Home = t.TempDir()
+	t.Cleanup(func() { store.Home = oldHome })
+	path := filepath.Join(store.Home, ".local", "share", "opencode", "opencode.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, query := range []string{
+		"CREATE TABLE session (id TEXT, directory TEXT, title TEXT, time_updated INTEGER, model TEXT, cost REAL)",
+		"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT, time_created INTEGER)",
+		"CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER)",
+		`INSERT INTO session VALUES ('example', '/project', 'Example', 20, 'fixture', 0)`,
+		`INSERT INTO message VALUES ('m1', 'example', '{"role":"assistant"}', 20)`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const fake = "sample_key_not_a_real_credential"
+	body := strings.Repeat("long turn details ", 5000) + "late anchor and api_key=" + fake
+	part, err := json.Marshal(map[string]string{"type": "text", "text": body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO part VALUES ('p1', 'example', 'm1', ?, 20)", string(part)); err != nil {
+		t.Fatal(err)
+	}
+	for _, around := range []string{"late anchor", "api_key"} {
+		view, err := View(ViewOpts{ID: "opencode:example", Around: around, Context: 0})
+		if err != nil || len(view.Messages) != 1 {
+			t.Fatalf("view %q: %+v, %v", around, view, err)
+		}
+		got := view.Messages[0]
+		if !got.Match || !got.Truncated || !strings.Contains(got.Text, "late anchor") ||
+			!strings.Contains(got.Text, redacted) || strings.Contains(got.Text, fake) {
+			t.Errorf("view %q missed or leaked the anchor: %+v", around, got)
+		}
+	}
+}
+
 func TestRedactCredentialForms(t *testing.T) {
 	for _, value := range []string{
 		"sk-proj-fixture_not_a_valid_key123",
@@ -104,6 +152,14 @@ func TestSearchRedactsBeforeClippingAndRawDecode(t *testing.T) {
 		if hits == 0 || !strings.Contains(open, "needle_fixture_tail") {
 			t.Errorf("raw snippet: %q (%d hits)", open, hits)
 		}
+	}
+}
+
+func TestSearchRedactsEscapedJSONCredentialField(t *testing.T) {
+	line := `{"password":"prefix-fixture\"tail-fixture!","content":"anchor"}`
+	snippet := searchExcerpt(line, strings.Index(line, "anchor"), true, false)
+	if strings.Contains(snippet, "fixture") || !strings.Contains(snippet, redacted) {
+		t.Errorf("escaped credential leaked: %q", snippet)
 	}
 }
 

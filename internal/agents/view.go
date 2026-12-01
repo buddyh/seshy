@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/buddyh/seshy/internal/store"
 )
@@ -39,13 +40,13 @@ func View(o ViewOpts) (SessionView, error) {
 	if o.Context < 0 || o.Context > 50 {
 		return result, fmt.Errorf("--context must be between 0 and 50")
 	}
-	var query searchQuery
+	var query *searchQuery
 	if o.Around != "" {
-		var err error
-		query, err = compileSearch(SearchOpts{Pattern: o.Around})
+		q, err := compileSearch(SearchOpts{Pattern: o.Around})
 		if err != nil {
 			return result, err
 		}
+		query = &q
 	}
 	session, err := resolveViewSession(o.ID, o.Scope)
 	if err != nil {
@@ -58,14 +59,15 @@ func View(o ViewOpts) (SessionView, error) {
 	}
 	var found bool
 	following := 0
-	err = scanViewMessages(session, o.Raw, func(m ViewMessage) bool {
+	err = scanViewMessages(session, o.Raw, query, func(m ViewMessage) bool {
 		if found {
+			m.Match = false
 			result.Messages = append(result.Messages, m)
 			following++
 			return following < o.Context
 		}
-		if o.Around != "" && query.index([]byte(m.Text)) >= 0 {
-			m.Match, found = true, true
+		if m.Match {
+			found = true
 			result.Messages = append(result.Messages, m)
 			return o.Context > 0
 		}
@@ -138,7 +140,7 @@ func resolveViewSession(id string, scope CollectOpts) (Session, error) {
 	}
 }
 
-func scanViewMessages(s Session, raw bool, visit func(ViewMessage) bool) error {
+func scanViewMessages(s Session, raw bool, query *searchQuery, visit func(ViewMessage) bool) error {
 	path := s.Path
 	switch s.Tool {
 	case "grok":
@@ -146,7 +148,7 @@ func scanViewMessages(s Session, raw bool, visit func(ViewMessage) bool) error {
 	case "agy":
 		return fmt.Errorf("Antigravity conversation turns are unavailable in this store")
 	case "opencode":
-		return scanOpenCodeView(s, raw, visit)
+		return scanOpenCodeView(s, raw, query, visit)
 	}
 	f, err := store.OpenMaybeZstd(path)
 	if err != nil {
@@ -161,22 +163,40 @@ func scanViewMessages(s Session, raw bool, visit func(ViewMessage) bool) error {
 			continue
 		}
 		role, text := conversationText(record)
-		if text != "" && !visit(ViewMessage{Role: role, Text: text}) {
+		if text != "" && !visit(ViewMessage{Role: role, Text: text, Match: query != nil && query.index([]byte(text)) >= 0}) {
 			return nil
 		}
 	}
 	return scanner.Err()
 }
 
-func scanOpenCodeView(s Session, raw bool, visit func(ViewMessage) bool) error {
-	o := TranscriptOptions{Limit: 32, MaxChars: 64000, MaxBytes: 16 << 20, redactOutput: !raw}
+func scanOpenCodeView(s Session, raw bool, query *searchQuery, visit func(ViewMessage) bool) error {
+	o := TranscriptOptions{Limit: 32, MaxChars: 64000, MaxBytes: 16 << 20}
+	o.formatViewText = func(text string) (string, bool, bool) {
+		pos := -1
+		if query != nil {
+			pos = query.index([]byte(text))
+		}
+		if !raw {
+			text, pos = redactExcerpt(text, pos)
+		}
+		// Keep a full page within the transcript reader's character budget.
+		const maxTurnChars = 1800
+		if utf8.RuneCountInString(text) <= maxTurnChars {
+			return text, pos >= 0, false
+		}
+		if pos >= 0 {
+			return excerpt(text, pos), true, true
+		}
+		return string([]rune(text)[:maxTurnChars-1]) + "…", false, true
+	}
 	for {
 		page, err := ReadOpenCodeTranscript(s, o)
 		if err != nil {
 			return err
 		}
 		for _, message := range page.Messages {
-			if !visit(ViewMessage{Role: message.Role, Text: message.Text, Truncated: message.Truncated}) {
+			if !visit(ViewMessage{Role: message.Role, Text: message.Text, Match: message.viewMatch, Truncated: message.Truncated}) {
 				return nil
 			}
 		}

@@ -210,6 +210,9 @@ func excerpt(line string, idx int) string {
 // searchExcerpt redacts before clipping so partial credentials cannot escape.
 func searchExcerpt(text string, pos int, encoded, raw bool) string {
 	if encoded {
+		if !raw {
+			text, pos = redactRawFields(text, pos)
+		}
 		text, pos = decodeExcerpt(text, pos)
 	}
 	if !raw {

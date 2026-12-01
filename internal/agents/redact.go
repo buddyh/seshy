@@ -7,6 +7,9 @@ import (
 )
 
 const redacted = "[REDACTED]"
+const credentialName = `(?:[a-z][a-z0-9_]*[_-])?(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|secret[_-]?(?:access[_-]?)?key|password|passwd|token|secret)`
+const doubleQuoted = `"(?:[^"\\\r\n]|\\.)+"`
+const singleQuoted = `'(?:[^'\\\r\n]|\\.)+'`
 
 var secretPattern = regexp.MustCompile(
 	`(?is:-----BEGIN [A-Z0-9][A-Z0-9 -]*-----.*?(?:-----END [A-Z0-9][A-Z0-9 -]*-----|$))` +
@@ -14,10 +17,11 @@ var secretPattern = regexp.MustCompile(
 		`|(?i:\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+)` +
 		`|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b` +
 		`|\b(?:sk-[A-Za-z0-9_-]{12,}|rk_live_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35})` +
-		`|(?i:["']?\b(?:[a-z][a-z0-9_]*[_-])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|token|secret)\b["']?[ \t]*[:=][ \t]*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_.~+/@%=-]{6,}))`,
+		`|(?i:["']?\b` + credentialName + `\b["']?[ \t]*[:=][ \t]*(?:` + doubleQuoted + `|` + singleQuoted + `|[^\s"',;{}<>]{6,}))`,
 )
 
 var jsonEscape = regexp.MustCompile(`\\(?:["\\/bfnrt]|u[[:xdigit:]]{4}(?:\\u[[:xdigit:]]{4})?)`)
+var rawJSONCredential = regexp.MustCompile(`(?i:"` + credentialName + `"[ \t]*:[ \t]*` + doubleQuoted + `)`)
 
 // redactExcerpt masks full secret spans and keeps the excerpt anchor aligned.
 func redactExcerpt(text string, anchor int) (string, int) {
@@ -27,6 +31,12 @@ func redactExcerpt(text string, anchor int) (string, int) {
 func redactText(text string) string {
 	masked, _ := redactExcerpt(text, 0)
 	return masked
+}
+
+// redactRawFields masks JSON string values before decoding escapes obscures
+// the difference between a quote inside a value and its closing delimiter.
+func redactRawFields(text string, anchor int) (string, int) {
+	return replaceExcerptSpans(text, rawJSONCredential.FindAllStringIndex(text, -1), anchor, func(string) string { return redacted })
 }
 
 // decodeExcerpt unescapes a serialized record before redaction, including

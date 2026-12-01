@@ -22,6 +22,7 @@ type TranscriptMessage struct {
 	ByteOffset *int64 `json:"byte_offset,omitempty"`
 	MessageID  string `json:"message_id,omitempty"`
 	Truncated  bool   `json:"truncated"`
+	viewMatch  bool
 }
 
 // TranscriptPage reports exactly which part of the source was readable.
@@ -39,13 +40,13 @@ type TranscriptPage struct {
 
 // TranscriptOptions bounds source scanning and returned text independently.
 type TranscriptOptions struct {
-	Offset       int64
-	Limit        int
-	MaxChars     int
-	MaxBytes     int64
-	Tail         bool
-	LiteralQuery string
-	redactOutput bool
+	Offset         int64
+	Limit          int
+	MaxChars       int
+	MaxBytes       int64
+	Tail           bool
+	LiteralQuery   string
+	formatViewText func(string) (text string, matched, truncated bool)
 }
 
 // ReadJSONLTranscript reads bounded conversation text from a selected transcript.
