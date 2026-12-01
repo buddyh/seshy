@@ -3,9 +3,10 @@ package agents
 import (
 	"bufio"
 	"encoding/json"
-	"os"
 	"regexp"
 	"strings"
+
+	"github.com/buddyh/seshy/internal/store"
 )
 
 var (
@@ -43,7 +44,7 @@ var previewSkip = []string{
 // FirstJSONLUser returns the first genuine user message in a JSONL transcript
 // (handles Claude / Codex / pi / Droid message shapes).
 func FirstJSONLUser(path string) string {
-	f, err := os.Open(path)
+	f, err := store.OpenMaybeZstd(path)
 	if err != nil {
 		return ""
 	}
