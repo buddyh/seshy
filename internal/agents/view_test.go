@@ -128,6 +128,8 @@ func TestRedactCredentialForms(t *testing.T) {
 		"postgresql://fixtureuser:fixturepass@db.example.test:5432/demo",
 		`OPENAI_API_KEY="a fake value"`,
 		`"client_secret":"fixture-secret"`,
+		"password=abc",
+		"token=1234",
 	} {
 		got := redactText("before\n" + value + "\nafter")
 		if got != "before\n"+redacted+"\nafter" {

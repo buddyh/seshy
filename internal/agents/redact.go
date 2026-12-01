@@ -17,7 +17,7 @@ var secretPattern = regexp.MustCompile(
 		`|(?i:\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+)` +
 		`|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b` +
 		`|\b(?:sk-[A-Za-z0-9_-]{12,}|rk_live_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35})` +
-		`|(?i:["']?\b` + credentialName + `\b["']?[ \t]*[:=][ \t]*(?:` + doubleQuoted + `|` + singleQuoted + `|[^\s"',;{}<>]{6,}))`,
+		`|(?i:["']?\b` + credentialName + `\b["']?[ \t]*[:=][ \t]*(?:` + doubleQuoted + `|` + singleQuoted + `|[^\s"',;{}<>]+))`,
 )
 
 var jsonEscape = regexp.MustCompile(`\\(?:["\\/bfnrt]|u[[:xdigit:]]{4}(?:\\u[[:xdigit:]]{4})?)`)
