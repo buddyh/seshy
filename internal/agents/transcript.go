@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -280,6 +281,8 @@ func LiteralExcerpt(text, query string) (string, bool) {
 	return string(runes[max(0, position-100):min(len(runes), position+utf8.RuneCountInString(query)+300)]), true
 }
 
+var conversationBoilerplate = regexp.MustCompile(`(?s)<available_skills(?:\s[^>]*)?>.*?(?:</available_skills>|$)|<system-reminder(?:\s[^>]*)?>.*?(?:</system-reminder>|$)`)
+
 func conversationText(d map[string]any) (string, string) {
 	// Codex's event stream duplicates response_item messages. Only use the
 	// canonical message records, not event_msg/user_message/agent_message.
@@ -297,6 +300,9 @@ func conversationText(d map[string]any) (string, string) {
 	role, text := extractMsg(d)
 	if role != "user" && role != "assistant" {
 		return "", ""
+	}
+	if strings.Contains(text, "<available_skills") || strings.Contains(text, "<system-reminder") {
+		text = conversationBoilerplate.ReplaceAllString(text, " ")
 	}
 	text = strings.TrimSpace(text)
 	if text == "" || isNoise(text) || strings.Contains(text[:min(160, len(text))], "Global Codex Agent Guidelines") {

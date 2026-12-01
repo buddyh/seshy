@@ -230,11 +230,13 @@ func main() {
 		},
 	}
 
-	var flagISearch, flagRegex bool
+	var flagISearch, flagRegex, flagLiteral bool
+	var flagSearchSort string
 	searchCmd := &cobra.Command{
 		Use:   "search <pattern> [path]",
 		Short: "Search session contents across agents (excerpt + resume per hit)",
-		Long: "Search the contents of past sessions across every agent for a pattern. " +
+		Long: "Find messages containing every term, ignoring case. Use quotes inside the pattern " +
+			"to match an exact phrase, or use --literal or --regex to search raw records. " +
 			"Global by default; pass a path (or -C) to scope to a directory. Prints a table " +
 			"with an excerpt and resume command per hit, or JSON when piped (--format json).",
 		Args: cobra.RangeArgs(1, 2),
@@ -244,6 +246,8 @@ func main() {
 				Agent:      flagAgent,
 				IgnoreCase: flagISearch,
 				Regex:      flagRegex,
+				Literal:    flagLiteral,
+				Sort:       flagSearchSort,
 				Sub:        flagAll,
 				Limit:      flagNum,
 			}
@@ -263,8 +267,10 @@ func main() {
 			return nil
 		},
 	}
-	searchCmd.Flags().BoolVarP(&flagISearch, "ignore-case", "i", false, "case-insensitive match")
+	searchCmd.Flags().BoolVarP(&flagISearch, "ignore-case", "i", false, "ignore case in --literal and --regex (term search already ignores it)")
 	searchCmd.Flags().BoolVar(&flagRegex, "regex", false, "treat the pattern as a regular expression")
+	searchCmd.Flags().BoolVar(&flagLiteral, "literal", false, "match the pattern as one literal substring")
+	searchCmd.Flags().StringVar(&flagSearchSort, "sort", "relevance", "sort by relevance or recent")
 
 	configCmd := &cobra.Command{
 		Use:   "config",

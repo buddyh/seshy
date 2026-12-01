@@ -112,14 +112,16 @@ even with thousands of sessions on disk. Repo names are fuzzy-filterable.
 ```sh
 seshy search "react ink"                 # everywhere, every agent
 seshy search "xterm" --agent codex       # one agent
-seshy search -i "rate limiter"             # case-insensitive
+seshy search '"rate limiter" retry'       # exact phrase and another term
+seshy search --literal -i "rate limiter"  # case-insensitive raw substring
 seshy search --regex "seshy|recall"      # regex
 seshy search "TUI" ~/repos/myapp         # scope to one repo
 ```
 
-Search is **literal** (substring, or `--regex`) — not semantic. Each hit prints a cleaned
-excerpt and the native command to resume that session. Add `--format json` (the default
-when piped) for tooling.
+Search finds messages that contain every term, ignoring case. Quoted phrases must appear together.
+Results combine relevance and recency by default. Use `--sort recent` for newest-first order,
+or `--literal` and `--regex` to search raw records. Each hit includes an excerpt and the native
+command to resume the session. JSON is the default when piped.
 
 ### `seshy sessions` — the full index
 
