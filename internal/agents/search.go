@@ -2,11 +2,12 @@ package agents
 
 import (
 	"bufio"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/buddyh/seshy/internal/store"
 )
 
 // Match is a session whose content matched a search, with an excerpt.
@@ -125,7 +126,7 @@ func searchOne(s Session, match func(string) bool, pos func(string) int) (string
 		}
 		return "", false
 	}
-	f, err := os.Open(s.Path)
+	f, err := store.OpenMaybeZstd(s.Path)
 	if err != nil {
 		if s.Preview != "" && match(s.Preview) {
 			return clean(s.Preview), true

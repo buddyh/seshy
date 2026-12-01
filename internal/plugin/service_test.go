@@ -2,12 +2,14 @@ package plugin
 
 import (
 	"encoding/json"
-	"github.com/buddyh/seshy/internal/agents"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buddyh/seshy/internal/agents"
+	"github.com/klauspost/compress/zstd"
 )
 
 func fixture(t *testing.T, contents ...string) (*Service, []agents.Session) {
@@ -29,6 +31,38 @@ func fixture(t *testing.T, contents ...string) (*Service, []agents.Session) {
 func line(text string) string {
 	b, _ := json.Marshal(map[string]any{"role": "user", "content": text})
 	return string(b) + "\n"
+}
+
+func TestServiceReadsArchivedCompressedCodex(t *testing.T) {
+	s, rows := fixture(t, "")
+	rows[0].Path = filepath.Join(s.home, ".codex", "archived_sessions", "rollout-a.jsonl.zst")
+	if err := os.MkdirAll(filepath.Dir(rows[0].Path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	text := line("opening") + line("ending")
+	if err := os.WriteFile(rows[0].Path, enc.EncodeAll([]byte(text), nil), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := ReadRequest{SessionKey: "codex:a", Limit: 1}
+	first, err := s.Read(req)
+	if err != nil || len(first.Page.Messages) != 1 || first.Page.Messages[0].Text != "opening" || first.NextCursor == "" {
+		t.Fatalf("opening page: %+v, %v", first, err)
+	}
+	req.Cursor = first.NextCursor
+	second, err := s.Read(req)
+	if err != nil || len(second.Page.Messages) != 1 || second.Page.Messages[0].Text != "ending" || second.NextCursor != "" {
+		t.Fatalf("continuation: %+v, %v", second, err)
+	}
+	req.Cursor, req.Recent = "", true
+	last, err := s.Read(req)
+	if err != nil || len(last.Page.Messages) != 1 || last.Page.Messages[0].Text != "ending" || last.Page.SourceBytes != int64(len(text)) {
+		t.Fatalf("recent page: %+v, %v", last, err)
+	}
 }
 
 func TestServiceScopedPaginationAndStaleSearchCursor(t *testing.T) {

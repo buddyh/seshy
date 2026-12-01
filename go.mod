@@ -8,6 +8,7 @@ require (
 	charm.land/glamour/v2 v2.0.0
 	charm.land/lipgloss/v2 v2.0.3
 	github.com/atotto/clipboard v0.1.4
+	github.com/klauspost/compress v1.20.5
 	github.com/spf13/cobra v1.10.2
 	modernc.org/sqlite v1.51.0
 )

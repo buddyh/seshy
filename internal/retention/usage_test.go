@@ -74,6 +74,21 @@ func TestReportBytes(t *testing.T) {
 	}
 }
 
+func TestReportArchivedCodex(t *testing.T) {
+	home := newFixtureHome(t)
+	oldest := tMid.AddDate(-1, 0, 0)
+	writeAt(t, home, ".codex/archived_sessions/rollout-example.jsonl.zst", 73, oldest)
+	writeAt(t, home, ".codex/archived_sessions/other.jsonl.zst", 11, oldest)
+	r := rowFor(t, Report(home), "codex")
+	if r.Sessions != 2 || !r.Oldest.Equal(oldest) {
+		t.Errorf("Codex sessions = %d, oldest = %s", r.Sessions, r.Oldest)
+	}
+	activeBytes := dirBytes(filepath.Join(home, ".codex", "sessions"))
+	if r.Bytes != activeBytes+84 {
+		t.Errorf("Codex bytes = %d, want %d", r.Bytes, activeBytes+84)
+	}
+}
+
 func TestReportNotInstalled(t *testing.T) {
 	neutralEnv(t)
 	rows := Report(t.TempDir()) // empty home: nothing installed

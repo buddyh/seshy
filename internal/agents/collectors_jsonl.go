@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/buddyh/seshy/internal/store"
 )
@@ -200,17 +201,15 @@ func resolveClaude(base string, tokens []string) (string, bool) {
 }
 
 func collectCodex(target string, sub, global bool) []Session {
-	root := filepath.Join(store.Home, ".codex", "sessions")
 	target = store.TrimSlash(target)
 	var paths []string
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && strings.HasSuffix(d.Name(), ".jsonl") {
-			paths = append(paths, p)
-		}
-		return nil
+	var mtimes []time.Time
+	store.WalkCodexRollouts(store.Home, func(path string, info fs.FileInfo) {
+		paths = append(paths, path)
+		mtimes = append(mtimes, info.ModTime())
 	})
 	var out []Session
-	for _, r := range store.ScanFirstLines(paths, 48) {
+	for i, r := range store.ScanFirstLines(paths, 24) {
 		if !strings.Contains(r.First, `"cwd"`) {
 			continue
 		}
@@ -233,15 +232,11 @@ func collectCodex(target string, sub, global bool) []Session {
 		if !global && cwd != target && !(sub && strings.HasPrefix(cwd, target+"/")) {
 			continue
 		}
-		fi, err := os.Stat(r.Path)
-		if err != nil {
-			continue
-		}
 		id := d.Payload.ID
 		if id == "" {
-			id = strings.TrimSuffix(filepath.Base(r.Path), ".jsonl")
+			id = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(r.Path), ".zst"), ".jsonl")
 		}
-		out = append(out, Session{Tool: "codex", ID: id, Path: r.Path, Dir: cwd, Mtime: fi.ModTime()})
+		out = append(out, Session{Tool: "codex", ID: id, Path: r.Path, Dir: cwd, Mtime: mtimes[i]})
 	}
 	return out
 }
