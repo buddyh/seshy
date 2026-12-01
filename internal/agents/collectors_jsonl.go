@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,7 @@ import (
 	"github.com/buddyh/seshy/internal/store"
 )
 
-func collectClaude(target string, sub, global bool) []Session {
+func collectClaude(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".claude", "projects")
 	var folders []string
 	switch {
@@ -52,7 +53,7 @@ func collectClaude(target string, sub, global bool) []Session {
 				continue
 			}
 			fi, err := os.Stat(jf)
-			if err != nil {
+			if err != nil || !window.Contains(fi.ModTime()) {
 				continue
 			}
 			out = append(out, Session{
@@ -200,11 +201,14 @@ func resolveClaude(base string, tokens []string) (string, bool) {
 	return "", false
 }
 
-func collectCodex(target string, sub, global bool) []Session {
+func collectCodex(target string, sub, global bool, window TimeWindow) []Session {
 	target = store.TrimSlash(target)
 	var paths []string
 	var mtimes []time.Time
 	store.WalkCodexRollouts(store.Home, func(path string, info fs.FileInfo) {
+		if !window.Contains(info.ModTime()) {
+			return
+		}
 		paths = append(paths, path)
 		mtimes = append(mtimes, info.ModTime())
 	})
@@ -241,10 +245,10 @@ func collectCodex(target string, sub, global bool) []Session {
 	return out
 }
 
-func collectPi(target string, sub, global bool) []Session {
+func collectPi(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".pi", "agent", "sessions")
 	target = store.TrimSlash(target)
-	paths := store.Glob(filepath.Join(root, "*", "*.jsonl"))
+	paths := pathsInWindow(store.Glob(filepath.Join(root, "*", "*.jsonl")), window)
 	var out []Session
 	for _, r := range store.ScanFirstLines(paths, 48) {
 		if !strings.Contains(r.First, `"cwd"`) {
@@ -274,10 +278,10 @@ func collectPi(target string, sub, global bool) []Session {
 	return out
 }
 
-func collectDroid(target string, sub, global bool) []Session {
+func collectDroid(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".factory", "sessions")
 	target = store.TrimSlash(target)
-	paths := store.Glob(filepath.Join(root, "*", "*.jsonl"))
+	paths := pathsInWindow(store.Glob(filepath.Join(root, "*", "*.jsonl")), window)
 	var out []Session
 	for _, r := range store.ScanFirstLines(paths, 48) {
 		if !strings.Contains(r.First, `"cwd"`) {
@@ -315,4 +319,15 @@ func collectDroid(target string, sub, global bool) []Session {
 		out = append(out, s)
 	}
 	return out
+}
+
+// pathsInWindow prunes file-backed stores before their first-line metadata scans.
+func pathsInWindow(paths []string, window TimeWindow) []string {
+	if window == (TimeWindow{}) {
+		return paths
+	}
+	return slices.DeleteFunc(paths, func(path string) bool {
+		info, err := os.Stat(path)
+		return err != nil || !window.Contains(info.ModTime())
+	})
 }

@@ -116,6 +116,7 @@ seshy search '"rate limiter" retry'       # exact phrase and another term
 seshy search --literal -i "rate limiter"  # case-insensitive raw substring
 seshy search --regex "seshy|recall"      # regex
 seshy search "TUI" ~/repos/myapp         # scope to one repo
+seshy search "handoff" --days 7           # limit the search to recent sessions
 ```
 
 Search finds messages that contain every term, ignoring case. Quoted phrases must appear together.
@@ -128,6 +129,11 @@ command to resume the session. JSON is the default when piped.
 `seshy sessions` prints every discovered session across all agents and directories as JSON
 — path, agent, dir, mtime, id, and resume command — uncapped and **without** reading file
 contents. It's a fast index for search skills and pipelines. Scope it with `--agent`.
+
+`search`, `list`, and `sessions` accept `--since`, `--until`, and `--days` to filter by session
+modification time. Use a local date such as `2026-11-30`, `today`, or `yesterday`, an RFC3339
+timestamp, or a relative time such as `-7d` or `24h`. `--until` includes the whole day when given
+a date. Use `--days N` as a shorthand for `--since -Nd`.
 
 ### `seshy retention` — who is deleting your history
 

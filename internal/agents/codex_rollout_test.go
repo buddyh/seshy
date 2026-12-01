@@ -42,7 +42,7 @@ func TestCodexRolloutFormats(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sessions := collectCodex(target, false, false)
+	sessions := collectCodex(target, false, false, TimeWindow{})
 	if len(sessions) != len(paths) {
 		t.Fatalf("got %d sessions, want %d", len(sessions), len(paths))
 	}

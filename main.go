@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/buddyh/seshy/internal/agents"
 	"github.com/buddyh/seshy/internal/config"
@@ -159,11 +160,20 @@ func main() {
 		Short: "List sessions (table for humans, JSON when piped)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
 			target := resolveTarget(args)
-			renderList(target, collect(target))
+			ss := agents.CollectFiltered(agents.CollectOpts{
+				Dir: target, Sub: flagAll, Agent: flagAgent, Window: window,
+			}, flagNum, true)
+			renderList(target, ss)
 			return nil
 		},
 	}
+
+	attachTimeFlags(listCmd)
 
 	summaryCmd := &cobra.Command{
 		Use:   "summary [path]",
@@ -220,7 +230,11 @@ func main() {
 			"file contents. A fast index for search skills and pipelines (use --agent to scope).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ss := filterAgent(agents.CollectIndex())
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
+			ss := agents.CollectFiltered(agents.CollectOpts{Agent: flagAgent, Window: window}, 0, false)
 			if flagFormat == "ndjson" {
 				render.NDJSON(os.Stdout, ss)
 			} else {
@@ -229,6 +243,8 @@ func main() {
 			return nil
 		},
 	}
+
+	attachTimeFlags(sessionsCmd)
 
 	var flagISearch, flagRegex, flagLiteral bool
 	var flagSearchSort string
@@ -241,7 +257,12 @@ func main() {
 			"with an excerpt and resume command per hit, or JSON when piped (--format json).",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
 			o := agents.SearchOpts{
+				Window:     window,
 				Pattern:    args[0],
 				Agent:      flagAgent,
 				IgnoreCase: flagISearch,
@@ -271,6 +292,8 @@ func main() {
 	searchCmd.Flags().BoolVar(&flagRegex, "regex", false, "treat the pattern as a regular expression")
 	searchCmd.Flags().BoolVar(&flagLiteral, "literal", false, "match the pattern as one literal substring")
 	searchCmd.Flags().StringVar(&flagSearchSort, "sort", "relevance", "sort by relevance or recent")
+
+	attachTimeFlags(searchCmd)
 
 	configCmd := &cobra.Command{
 		Use:   "config",

@@ -92,6 +92,45 @@ func TestSearchRelevanceAndRecentOrder(t *testing.T) {
 	}
 }
 
+func TestSessionWindowFiltersBeforeLimit(t *testing.T) {
+	oldHome := store.Home
+	store.Home = t.TempDir()
+	t.Cleanup(func() { store.Home = oldHome })
+	const dir = "/work/window"
+	folder := filepath.Join(store.Home, ".claude", "projects", store.EncodeClaude(dir))
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	middle := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, fixture := range []struct {
+		id string
+		at time.Time
+	}{
+		{"old", middle.Add(-24 * time.Hour)},
+		{"included", middle},
+		{"excluded-end", middle.Add(time.Hour)},
+	} {
+		path := filepath.Join(folder, fixture.id+".jsonl")
+		if err := os.WriteFile(path, []byte(textRecord("user", "test time window")+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, fixture.at, fixture.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	window := TimeWindow{Since: middle, Until: middle.Add(time.Hour)}
+	for _, scope := range []string{dir, ""} {
+		sessions := CollectFiltered(CollectOpts{Dir: scope, Agent: "claude", Window: window}, 1, scope != "")
+		if len(sessions) != 1 || sessions[0].ID != "included" {
+			t.Errorf("collect %q returned %+v", scope, sessions)
+		}
+	}
+	matches, err := Search(SearchOpts{Dir: dir, Pattern: "time window", Window: window})
+	if err != nil || len(matches) != 1 || matches[0].ID != "included" {
+		t.Fatalf("search returned %+v, %v", matches, err)
+	}
+}
+
 func TestFoldedSearchAllocationsAndUTF8(t *testing.T) {
 	term := newSearchTerm("keyword", true)
 	data := []byte(strings.Repeat("unrelated text ", 200) + "KEYWORD")
