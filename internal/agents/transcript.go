@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/buddyh/seshy/internal/store"
 )
 
 // TranscriptMessage is a user or assistant text message with a source location.
@@ -25,7 +27,7 @@ type TranscriptMessage struct {
 type TranscriptPage struct {
 	Messages         []TranscriptMessage `json:"messages"`
 	NextOffset       *int64              `json:"next_offset"`
-	SourceBytes      int64               `json:"source_bytes"`
+	SourceBytes      int64               `json:"source_bytes"` // decoded size, 0 if not known yet
 	ScannedBytes     int64               `json:"scanned_bytes"`
 	SkippedRecords   int                 `json:"skipped_records"`
 	MalformedRecords int                 `json:"malformed_records"`
@@ -51,6 +53,9 @@ func ReadJSONLTranscript(path string, o TranscriptOptions) (TranscriptPage, erro
 	if o.Limit < 1 || o.Limit > 100 || o.MaxChars < 256 || o.MaxChars > 64000 || o.MaxBytes < 1 || o.MaxBytes > 16<<20 || o.Offset < 0 {
 		return p, fmt.Errorf("invalid transcript bounds")
 	}
+	if strings.HasSuffix(path, ".jsonl.zst") {
+		return readCompressedTranscript(path, p, o)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return p, fmt.Errorf("transcript unavailable: %w", err)
@@ -63,38 +68,98 @@ func ReadJSONLTranscript(path string, o TranscriptOptions) (TranscriptPage, erro
 	if !st.Mode().IsRegular() {
 		return p, fmt.Errorf("transcript must be a regular file")
 	}
-	p.SourceBytes = st.Size()
+	size := st.Size()
 	start := o.Offset
 	if o.Tail {
-		start = max(0, st.Size()-o.MaxBytes)
-		p.Mode = "recent"
+		start = max(0, size-o.MaxBytes)
 	}
-	if start > st.Size() {
+	if start > size {
 		return p, fmt.Errorf("offset exceeds source size; refresh the session")
 	}
-	if start > 0 {
-		var before [1]byte
-		if _, err := f.ReadAt(before[:], start-1); err != nil {
+	return readTranscriptPage(io.NewSectionReader(f, 0, size), p, o, start, size)
+}
+
+// readCompressedTranscript uses decoded byte offsets. Forward pages decode only
+// as far as needed; seeking to the tail requires counting the decoded stream.
+func readCompressedTranscript(path string, p TranscriptPage, o TranscriptOptions) (TranscriptPage, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return p, fmt.Errorf("transcript unavailable: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return p, fmt.Errorf("transcript must be a regular file")
+	}
+	size, start := int64(-1), o.Offset
+	if o.Tail {
+		f, err := store.OpenMaybeZstd(path)
+		if err != nil {
 			return p, err
 		}
-		if before[0] != '\n' && !o.Tail {
+		size, err = io.Copy(io.Discard, f)
+		f.Close()
+		if err != nil {
+			return p, err
+		}
+		start = max(0, size-o.MaxBytes)
+	}
+	f, err := store.OpenMaybeZstd(path)
+	if err != nil {
+		return p, err
+	}
+	defer f.Close()
+	return readTranscriptPage(f, p, o, start, size)
+}
+
+func readTranscriptPage(source io.Reader, p TranscriptPage, o TranscriptOptions, start, size int64) (TranscriptPage, error) {
+	if size >= 0 {
+		p.SourceBytes = size
+	}
+	if o.Tail {
+		p.Mode = "recent"
+	}
+	atBoundary := true
+	if start > 0 {
+		var before [1]byte
+		if seeker, ok := source.(io.Seeker); ok {
+			if _, err := seeker.Seek(start-1, io.SeekStart); err != nil {
+				return p, err
+			}
+		} else if _, err := io.CopyN(io.Discard, source, start-1); err != nil {
+			return p, fmt.Errorf("offset exceeds decoded source size: %w", err)
+		}
+		if _, err := io.ReadFull(source, before[:]); err != nil {
+			return p, fmt.Errorf("invalid source offset: %w", err)
+		}
+		atBoundary = before[0] == '\n'
+		if !atBoundary && !o.Tail {
 			return p, fmt.Errorf("offset must be a returned record boundary")
 		}
 	}
-	scanBytes := st.Size() - start
-	if o.MaxBytes < scanBytes {
-		scanBytes = o.MaxBytes
-	}
-	r := bufio.NewReader(io.NewSectionReader(f, start, scanBytes))
-	pos := start
-	if o.Tail && start > 0 {
-		var before [1]byte
-		_, _ = f.ReadAt(before[:], start-1)
-		if before[0] != '\n' {
-			b, _ := r.ReadBytes('\n')
-			pos += int64(len(b))
-			p.ScannedBytes += int64(len(b))
+	underlying := bufio.NewReader(source)
+	budget := &io.LimitedReader{R: underlying, N: o.MaxBytes}
+	r := bufio.NewReader(budget)
+	moreBytes := func(pos int64) (bool, error) {
+		if size >= 0 {
+			return pos < size, nil
 		}
+		probe := r
+		if r.Buffered() == 0 && budget.N == 0 {
+			probe = underlying
+		}
+		if _, err := probe.Peek(1); err != nil {
+			if err == io.EOF {
+				p.SourceBytes = pos
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	pos := start
+	if !atBoundary {
+		b, _ := r.ReadBytes('\n')
+		pos += int64(len(b))
+		p.ScannedBytes += int64(len(b))
 	}
 	chars := 0
 	for {
@@ -103,16 +168,26 @@ func ReadJSONLTranscript(path string, o TranscriptOptions) (TranscriptPage, erro
 		pos += int64(len(b))
 		p.ScannedBytes += int64(len(b))
 		if len(b) == 0 {
+			if readErr != nil && readErr != io.EOF {
+				return p, readErr
+			}
 			break
 		}
-		if readErr == io.EOF && pos < st.Size() && b[len(b)-1] != '\n' {
-			if at == start {
-				return p, fmt.Errorf("source record exceeds scan budget; cannot safely continue")
+		if readErr == io.EOF && b[len(b)-1] != '\n' {
+			more, err := moreBytes(pos)
+			if err != nil {
+				return p, err
 			}
-			p.Warnings = appendOnce(p.Warnings, "Source scan budget ended inside a record; continue with next_offset.")
-			p.NextOffset = &at
-			break
-		} else if len(b) > 1<<20 {
+			if more {
+				if at == start {
+					return p, fmt.Errorf("source record exceeds scan budget; cannot safely continue")
+				}
+				p.Warnings = appendOnce(p.Warnings, "Source scan budget ended inside a record; continue with next_offset.")
+				p.NextOffset = &at
+				break
+			}
+		}
+		if len(b) > 1<<20 {
 			p.MalformedRecords++
 			p.Warnings = appendOnce(p.Warnings, "A source record exceeded the 1 MiB record limit.")
 		} else {
@@ -156,9 +231,6 @@ func ReadJSONLTranscript(path string, o TranscriptOptions) (TranscriptPage, erro
 						p.Warnings = appendOnce(p.Warnings, "Recent view omits earlier messages to fit the output budget.")
 					}
 				} else if len(p.Messages) >= o.Limit || chars >= o.MaxChars {
-					if pos < st.Size() {
-						p.NextOffset = &pos
-					}
 					break
 				}
 			} else {
@@ -175,10 +247,14 @@ func ReadJSONLTranscript(path string, o TranscriptOptions) (TranscriptPage, erro
 			break
 		}
 	}
-	if !o.Tail && p.NextOffset == nil && pos < st.Size() {
+	more, err := moreBytes(pos)
+	if err != nil {
+		return p, err
+	}
+	if !o.Tail && p.NextOffset == nil && more {
 		p.NextOffset = &pos
 	}
-	p.Complete = start == 0 && pos >= st.Size() && p.MalformedRecords == 0 && len(p.Warnings) == 0
+	p.Complete = start == 0 && !more && p.NextOffset == nil && p.MalformedRecords == 0 && len(p.Warnings) == 0
 	if o.Tail && start > 0 {
 		p.Warnings = appendOnce(p.Warnings, "Recent view omits earlier source records.")
 	}

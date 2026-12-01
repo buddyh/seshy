@@ -130,20 +130,26 @@ func (s *Service) safePath(row agents.Session) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("configured home unavailable")
 	}
-	root := filepath.Join(home, filepath.FromSlash(rel))
+	roots := []string{filepath.Join(home, filepath.FromSlash(rel))}
+	if row.Tool == "codex" {
+		roots = store.CodexRolloutRoots(home)
+	}
 	resolved, err := filepath.EvalSymlinks(row.Path)
 	if err != nil {
 		return "", fmt.Errorf("source unavailable")
 	}
-	within, err := filepath.Rel(root, resolved)
-	if err != nil || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) || filepath.IsAbs(within) {
-		return "", fmt.Errorf("source escapes its configured agent store")
+	for _, root := range roots {
+		within, err := filepath.Rel(root, resolved)
+		if err != nil || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) || filepath.IsAbs(within) {
+			continue
+		}
+		st, err := os.Stat(resolved)
+		if err != nil || !st.Mode().IsRegular() {
+			return "", fmt.Errorf("source is not a readable regular file")
+		}
+		return resolved, nil
 	}
-	st, err := os.Stat(resolved)
-	if err != nil || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("source is not a readable regular file")
-	}
-	return resolved, nil
+	return "", fmt.Errorf("source escapes its configured agent store")
 }
 
 func view(row agents.Session) SessionView {
