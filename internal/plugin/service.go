@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,7 +39,14 @@ type Service struct {
 }
 
 // NewService uses the native collectors and the explicitly configured SESHY_HOME.
-func NewService() *Service { return &Service{home: store.Home, collect: agents.CollectIndex} }
+func NewService() *Service { return &Service{home: store.Home, collect: collectSupported} }
+
+// collectSupported indexes the sessions this server can read. Gemini CLI chats
+// are single JSON documents, which the bounded JSONL reader does not page, so
+// they are left to the CLI.
+func collectSupported() []agents.Session {
+	return slices.DeleteFunc(agents.CollectIndex(), func(row agents.Session) bool { return row.Tool == "gemini" })
+}
 
 // SessionView is a bounded session identity useful in chat and the app view.
 type SessionView struct {
