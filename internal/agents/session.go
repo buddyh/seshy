@@ -35,7 +35,7 @@ type Meta struct {
 }
 
 // Registry of agent display metadata. Order here is the canonical agent order.
-// gemini, cursor, and copilot have no session collectors yet — they appear on
+// cursor and copilot have no session collectors yet — they appear on
 // retention-surface commands (store locations, disk usage, cleanup policies).
 var Metas = map[string]Meta{
 	"claude":   {"Claude", "#DE7356"},
@@ -75,6 +75,10 @@ func ResumeArgv(s Session) []string {
 		return []string{"agy", "--conversation=" + s.ID}
 	case "droid":
 		return []string{"droid", "--resume", s.ID}
+	case "gemini":
+		// --resume accepts a list index, "latest", or a session UUID; the UUID
+		// is resolved among the chats of the current project, so run from Dir.
+		return []string{"gemini", "--resume", s.ID}
 	}
 	return nil
 }

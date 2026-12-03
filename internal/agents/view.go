@@ -145,8 +145,10 @@ func scanViewMessages(s Session, raw bool, query *searchQuery, visit func(ViewMe
 	switch s.Tool {
 	case "grok":
 		path = filepath.Join(filepath.Dir(path), "chat_history.jsonl")
-	case "agy":
-		return fmt.Errorf("Antigravity conversation turns are unavailable in this store")
+	case "agy", "gemini":
+		return eachConversationMessage(s, func(m convMessage) bool {
+			return visit(ViewMessage{Role: m.Role, Text: m.Text, Match: query != nil && query.index([]byte(m.Text)) >= 0})
+		})
 	case "opencode":
 		return scanOpenCodeView(s, raw, query, visit)
 	}

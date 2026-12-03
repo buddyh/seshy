@@ -35,6 +35,7 @@ type collector struct {
 var collectors = []collector{
 	{"claude", collectClaude}, {"codex", collectCodex}, {"grok", collectGrok},
 	{"pi", collectPi}, {"opencode", collectOpenCode}, {"agy", collectAgy}, {"droid", collectDroid},
+	{"gemini", collectGemini},
 }
 
 // Filter controls which sessions are hidden from every listing. It is set once

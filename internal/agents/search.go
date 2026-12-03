@@ -107,7 +107,13 @@ func searchOne(s Session, q searchQuery, recent, raw bool) (string, int) {
 		}
 		return "", 0
 	}
-	if s.Tool == "opencode" || s.Tool == "agy" {
+	if s.Tool == "gemini" || s.Tool == "agy" {
+		if snippet, hits, ok := searchMessages(s, q, recent, raw); ok && hits > 0 {
+			return snippet, hits
+		}
+		return matchTitle()
+	}
+	if s.Tool == "opencode" {
 		return matchTitle()
 	}
 	f, err := store.OpenMaybeZstd(s.Path)
@@ -234,4 +240,48 @@ func clean(s string) string {
 		}
 	}, s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// searchMessages matches conversation text for stores that are not plain
+// line-oriented transcripts: Gemini CLI chat JSON and Antigravity
+// transcript.jsonl. ok is false when the session has no readable transcript.
+func searchMessages(s Session, q searchQuery, recent, raw bool) (snippet string, hits int, ok bool) {
+	visit := func(m convMessage) bool {
+		pos := q.index([]byte(m.Text))
+		if pos < 0 {
+			return true
+		}
+		if hits == 0 {
+			snippet = searchExcerpt(m.Text, pos, false, raw)
+		}
+		hits++
+		return !(recent || hits == 12)
+	}
+	err := eachConversationMessage(s, visit)
+	return snippet, hits, err == nil
+}
+
+// eachConversationMessage streams the user and assistant messages of a
+// Gemini CLI or Antigravity session until visit returns false.
+func eachConversationMessage(s Session, visit func(convMessage) bool) error {
+	switch s.Tool {
+	case "gemini":
+		c, ok := readGeminiChat(s.Path)
+		if !ok {
+			return fmt.Errorf("Gemini chat unreadable")
+		}
+		for _, m := range c.messages() {
+			if !visit(m) {
+				break
+			}
+		}
+		return nil
+	case "agy":
+		p := agyTranscriptPath(s.ID)
+		if p == "" {
+			return fmt.Errorf("Antigravity transcript unavailable")
+		}
+		return agyTranscript(p, visit)
+	}
+	return fmt.Errorf("no conversation reader for %s", s.Tool)
 }
