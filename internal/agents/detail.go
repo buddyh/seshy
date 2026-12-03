@@ -88,7 +88,7 @@ func isNoise(raw string) bool {
 
 // TranscriptInfo scans a JSONL transcript for turn count and last real message.
 func TranscriptInfo(path string) (turns int, lastRole, last string) {
-	f, err := os.Open(path)
+	f, err := store.OpenMaybeZstd(path)
 	if err != nil {
 		return 0, "", ""
 	}

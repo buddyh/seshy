@@ -7,14 +7,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/buddyh/seshy/internal/store"
 )
 
-func collectClaude(target string, sub, global bool) []Session {
+func collectClaude(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".claude", "projects")
 	var folders []string
 	switch {
@@ -51,7 +53,7 @@ func collectClaude(target string, sub, global bool) []Session {
 				continue
 			}
 			fi, err := os.Stat(jf)
-			if err != nil {
+			if err != nil || !window.Contains(fi.ModTime()) {
 				continue
 			}
 			out = append(out, Session{
@@ -199,18 +201,19 @@ func resolveClaude(base string, tokens []string) (string, bool) {
 	return "", false
 }
 
-func collectCodex(target string, sub, global bool) []Session {
-	root := filepath.Join(store.Home, ".codex", "sessions")
+func collectCodex(target string, sub, global bool, window TimeWindow) []Session {
 	target = store.TrimSlash(target)
 	var paths []string
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && strings.HasSuffix(d.Name(), ".jsonl") {
-			paths = append(paths, p)
+	var mtimes []time.Time
+	store.WalkCodexRollouts(store.Home, func(path string, info fs.FileInfo) {
+		if !window.Contains(info.ModTime()) {
+			return
 		}
-		return nil
+		paths = append(paths, path)
+		mtimes = append(mtimes, info.ModTime())
 	})
 	var out []Session
-	for _, r := range store.ScanFirstLines(paths, 48) {
+	for i, r := range store.ScanFirstLines(paths, 24) {
 		if !strings.Contains(r.First, `"cwd"`) {
 			continue
 		}
@@ -233,23 +236,19 @@ func collectCodex(target string, sub, global bool) []Session {
 		if !global && cwd != target && !(sub && strings.HasPrefix(cwd, target+"/")) {
 			continue
 		}
-		fi, err := os.Stat(r.Path)
-		if err != nil {
-			continue
-		}
 		id := d.Payload.ID
 		if id == "" {
-			id = strings.TrimSuffix(filepath.Base(r.Path), ".jsonl")
+			id = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(r.Path), ".zst"), ".jsonl")
 		}
-		out = append(out, Session{Tool: "codex", ID: id, Path: r.Path, Dir: cwd, Mtime: fi.ModTime()})
+		out = append(out, Session{Tool: "codex", ID: id, Path: r.Path, Dir: cwd, Mtime: mtimes[i]})
 	}
 	return out
 }
 
-func collectPi(target string, sub, global bool) []Session {
+func collectPi(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".pi", "agent", "sessions")
 	target = store.TrimSlash(target)
-	paths := store.Glob(filepath.Join(root, "*", "*.jsonl"))
+	paths := pathsInWindow(store.Glob(filepath.Join(root, "*", "*.jsonl")), window)
 	var out []Session
 	for _, r := range store.ScanFirstLines(paths, 48) {
 		if !strings.Contains(r.First, `"cwd"`) {
@@ -279,10 +278,10 @@ func collectPi(target string, sub, global bool) []Session {
 	return out
 }
 
-func collectDroid(target string, sub, global bool) []Session {
+func collectDroid(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".factory", "sessions")
 	target = store.TrimSlash(target)
-	paths := store.Glob(filepath.Join(root, "*", "*.jsonl"))
+	paths := pathsInWindow(store.Glob(filepath.Join(root, "*", "*.jsonl")), window)
 	var out []Session
 	for _, r := range store.ScanFirstLines(paths, 48) {
 		if !strings.Contains(r.First, `"cwd"`) {
@@ -320,4 +319,15 @@ func collectDroid(target string, sub, global bool) []Session {
 		out = append(out, s)
 	}
 	return out
+}
+
+// pathsInWindow prunes file-backed stores before their first-line metadata scans.
+func pathsInWindow(paths []string, window TimeWindow) []string {
+	if window == (TimeWindow{}) {
+		return paths
+	}
+	return slices.DeleteFunc(paths, func(path string) bool {
+		info, err := os.Stat(path)
+		return err != nil || !window.Contains(info.ModTime())
+	})
 }

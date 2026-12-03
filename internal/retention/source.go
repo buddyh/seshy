@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/buddyh/seshy/internal/store"
 )
 
 // Kind classifies what an agent does with old local sessions.
@@ -125,7 +127,7 @@ var Sources = []Source{
 		// keys in config.toml trim only history.jsonl.
 		Key:     "codex",
 		Display: func(h string) string { return filepath.Join(h, ".codex", "sessions") },
-		Roots:   under(".codex", "sessions"),
+		Roots:   store.CodexRolloutRoots,
 		Inspect: keepForever("[history] in config.toml trims only history.jsonl, not sessions"),
 		Count:   countCodex,
 	},

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/buddyh/seshy/internal/agents"
@@ -159,6 +160,33 @@ func Matches(w io.Writer, ms []agents.Match, format string) {
 		}
 		fmt.Fprintln(w, "")
 	}
+}
+
+// View writes the selected conversation window to a structured or text output.
+func View(w io.Writer, view agents.SessionView, format string) error {
+	if format == "json" || format == "ndjson" {
+		enc := json.NewEncoder(w)
+		if format == "json" {
+			enc.SetIndent("", "  ")
+		}
+		return enc.Encode(view)
+	}
+	for _, message := range view.Messages {
+		mark := ""
+		if message.Match {
+			mark = " (match)"
+		}
+		text := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) && r != '\n' && r != '\t' {
+				return -1
+			}
+			return r
+		}, message.Text)
+		if _, err := fmt.Fprintf(w, "%s%s\n%s\n\n", message.Role, mark, text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func metaBadge(s agents.Session) string {

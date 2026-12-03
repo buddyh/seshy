@@ -55,25 +55,15 @@ func countClaude(home string) (int, time.Time) {
 		func(base string) bool { return !strings.HasPrefix(base, "agent-") })
 }
 
-// countCodex walks the date-sharded rollout tree.
+// countCodex counts active and archived rollouts.
 func countCodex(home string) (int, time.Time) {
 	var n int
 	var oldest time.Time
-	root := filepath.Join(home, ".codex", "sessions")
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
+	store.WalkCodexRollouts(home, func(_ string, info fs.FileInfo) {
+		n++
+		if oldest.IsZero() || info.ModTime().Before(oldest) {
+			oldest = info.ModTime()
 		}
-		if !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
-			return nil
-		}
-		if fi, err := d.Info(); err == nil {
-			n++
-			if oldest.IsZero() || fi.ModTime().Before(oldest) {
-				oldest = fi.ModTime()
-			}
-		}
-		return nil
 	})
 	return n, oldest
 }

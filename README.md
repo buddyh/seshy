@@ -33,7 +33,7 @@ config when you want to hide headless runs.
 
 ## Supported agents
 
-seshy reads sessions from seven coding agents and shows them in one unified list:
+seshy reads sessions from eight coding agents and shows them in one unified list:
 
 | Agent | Vendor | Resume command |
 | --- | --- | --- |
@@ -43,12 +43,26 @@ seshy reads sessions from seven coding agents and shows them in one unified list
 | pi | coding agent | `pi --session <path>` |
 | OpenCode | opencode | `opencode -s <id>` |
 | Antigravity | Google | `agy --conversation=<id>` |
+| Gemini CLI | Google | `gemini --resume <id>` |
 | Droid | Factory | `droid --resume <id>` |
 
 Each agent's session store is read natively, concurrently, and read-only.
 
-`seshy retention` covers three more stores (Gemini CLI, Cursor CLI, Copilot CLI) that
-don't have resume support yet.
+Antigravity conversations are found through the CLI's last-conversation map and through
+`brain/<id>/.system_generated/logs/transcript.jsonl` in the CLI (`~/.gemini/antigravity-cli`)
+and IDE (`~/.gemini/antigravity`, `~/.gemini/antigravity-ide`) stores. Search covers the user
+and assistant text of those transcripts, not tool steps. Conversations known only from the
+transcript have no working directory unless the CLI map names one, so they appear in
+machine-wide searches but not in per-directory listings.
+
+Gemini CLI chats (`~/.gemini/tmp/*/chats/session-*.json`) are searched by message text.
+The working directory comes from the project's `.project_root`, or from `~/.gemini/projects.json`.
+`gemini --resume <id>` takes the session UUID and looks it up among the chats of the current
+project, so seshy runs it from the session's directory. Sessions without a known directory
+cannot be resumed this way. The MCP/ChatGPT plugin does not serve Gemini CLI chats.
+
+`seshy retention` covers two more stores (Cursor CLI, Copilot CLI) that
+don't have session support yet.
 
 ## Install
 
@@ -112,20 +126,40 @@ even with thousands of sessions on disk. Repo names are fuzzy-filterable.
 ```sh
 seshy search "react ink"                 # everywhere, every agent
 seshy search "xterm" --agent codex       # one agent
-seshy search -i "rate limiter"             # case-insensitive
+seshy search '"rate limiter" retry'       # exact phrase and another term
+seshy search --literal -i "rate limiter"  # case-insensitive raw substring
 seshy search --regex "seshy|recall"      # regex
 seshy search "TUI" ~/repos/myapp         # scope to one repo
+seshy search "handoff" --days 7           # limit the search to recent sessions
 ```
 
-Search is **literal** (substring, or `--regex`) — not semantic. Each hit prints a cleaned
-excerpt and the native command to resume that session. Add `--format json` (the default
-when piped) for tooling.
+Search finds messages that contain every term, ignoring case. Quoted phrases must appear together.
+Results combine relevance and recency by default. Use `--sort recent` for newest-first order,
+or `--literal` and `--regex` to search raw records. Each hit includes an excerpt and the native
+command to resume the session. JSON is the default when piped.
+
+### `seshy view` — read a conversation window
+
+```sh
+seshy view <id> --around '"rate limiter" retry' -C 3 -o json
+seshy view <id> -C 3                     # latest turn and three preceding turns
+```
+
+Use a full ID from a search result, a unique prefix, or `agent:id` to resolve an ambiguous ID.
+`--around` uses the same terms and quoted phrases as search and selects the first matching turn.
+Search excerpts, search previews, and view text redact common credentials by default. Use `--raw`
+to include them in the output.
 
 ### `seshy sessions` — the full index
 
 `seshy sessions` prints every discovered session across all agents and directories as JSON
 — path, agent, dir, mtime, id, and resume command — uncapped and **without** reading file
 contents. It's a fast index for search skills and pipelines. Scope it with `--agent`.
+
+`search`, `list`, and `sessions` accept `--since`, `--until`, and `--days` to filter by session
+modification time. Use a local date such as `2026-11-30`, `today`, or `yesterday`, an RFC3339
+timestamp, or a relative time such as `-7d` or `24h`. `--until` includes the whole day when given
+a date. Use `--days N` as a shorthand for `--since -Nd`.
 
 ### `seshy retention` — who is deleting your history
 
@@ -199,7 +233,7 @@ you opt out.
 ```
 -C, --cwd <dir>       target directory (default: current dir)
     --all             include subdirectories
-    --agent <name>    filter to one agent (claude|codex|grok|pi|opencode|agy|droid)
+    --agent <name>    filter to one agent (claude|codex|grok|pi|opencode|agy|droid|gemini)
 -n, --num <int>       max sessions per agent (default 10; 'all' defaults to 20)
 -o, --format <fmt>    output: table | json | ndjson
 ```
@@ -254,6 +288,17 @@ cp -r .claude/skills/seshy .claude/skills/conversation-search ~/.claude/skills/
 
 Or, when working inside a clone of this repo, Claude Code discovers them automatically.
 
+## Local conversation recovery plugin
+
+The [Seshy plugin](plugins/seshy/README.md) adds local MCP tools, a session library UI,
+and a recovery skill for ChatGPT desktop Work / Codex. It searches coding-agent history,
+returns sourced excerpts, and prepares context for the current chat. Native resume commands
+are displayed for the user to run. The plugin does not launch agents or modify history.
+
+Build it with `tools/build-plugin.sh` using the declared Go toolchain and cached dependencies.
+See [verification boundaries](docs/chatgpt-plugin-verification.md) before treating source,
+an archive, an installed plugin, or native host behavior as the same result.
+
 ## Build from source
 
 ```sh
@@ -263,7 +308,7 @@ go build -o seshy .
 ./seshy --help
 ```
 
-Requires Go 1.25+. The codebase lives in `internal/` — `agents/` (per-agent collectors and
+Requires Go 1.27.3+. The codebase lives in `internal/` — `agents/` (per-agent collectors and
 the resume model), `render/` (table/JSON/summary output), `tui/` (the Bubble Tea picker),
 `retention/` (per-agent stores, policies, and the settings writers), `store/` (shared read
 helpers), and `config/` (settings). `go test ./...` runs the suite; the JSON contract for

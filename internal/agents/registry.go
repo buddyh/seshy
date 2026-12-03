@@ -1,15 +1,41 @@
 package agents
 
 import (
+	"slices"
 	"sort"
 	"sync"
+	"time"
 )
 
-type collector = func(target string, sub, global bool) []Session
+// TimeWindow filters by the last modification time of a session.
+type TimeWindow struct {
+	Since time.Time // inclusive
+	Until time.Time // exclusive
+}
+
+// Contains reports whether mtime falls within the supplied bounds.
+func (w TimeWindow) Contains(mtime time.Time) bool {
+	return (w.Since.IsZero() || !mtime.Before(w.Since)) &&
+		(w.Until.IsZero() || mtime.Before(w.Until))
+}
+
+// CollectOpts selects sessions before transcript previews or searches run.
+type CollectOpts struct {
+	Dir    string // empty selects every directory
+	Sub    bool
+	Agent  string
+	Window TimeWindow
+}
+
+type collector struct {
+	agent string
+	read  func(target string, sub, global bool, window TimeWindow) []Session
+}
 
 var collectors = []collector{
-	collectClaude, collectCodex, collectGrok, collectPi,
-	collectOpenCode, collectAgy, collectDroid,
+	{"claude", collectClaude}, {"codex", collectCodex}, {"grok", collectGrok},
+	{"pi", collectPi}, {"opencode", collectOpenCode}, {"agy", collectAgy}, {"droid", collectDroid},
+	{"gemini", collectGemini},
 }
 
 // Filter controls which sessions are hidden from every listing. It is set once
@@ -25,13 +51,13 @@ var Filter struct {
 // Collect lists sessions for a single directory (newest-first), keeping the
 // newest num per agent. Pass sub to include subdirectories.
 func Collect(target string, num int, sub bool) []Session {
-	return gather(num, 0, true, func(c collector) []Session { return c(target, sub, false) })
+	return gather(CollectOpts{Dir: target, Sub: sub}, num, 0, true, false)
 }
 
 // CollectGlobal lists the most-recent sessions across ALL directories on the
 // machine — every agent, every repo — newest-first, capped at num overall.
 func CollectGlobal(num int) []Session {
-	return gather(num, num, true, func(c collector) []Session { return c("", false, true) })
+	return gather(CollectOpts{}, num, num, true, true)
 }
 
 // CollectIndex lists every session across all agents and directories,
@@ -39,26 +65,35 @@ func CollectGlobal(num int) []Session {
 // the fast index meant for tooling (search skills, pipelines) that only needs
 // each session's path, agent, dir, mtime, id, and resume command.
 func CollectIndex() []Session {
-	return gather(0, 0, false, func(c collector) []Session { return c("", false, true) })
+	return CollectFiltered(CollectOpts{}, 0, false)
 }
 
-// gather runs every collector concurrently via call, keeps the newest perAgent
-// rows per agent (0 = unlimited), merges newest-first, trims to overall
-// (0 = no cap), then fills previews for the survivors.
-func gather(perAgent, overall int, fillPrev bool, call func(collector) []Session) []Session {
+// CollectFiltered returns newest-first sessions that match the requested scope.
+// num limits each agent, with 0 meaning unlimited.
+func CollectFiltered(o CollectOpts, num int, previews bool) []Session {
+	return gather(o, num, 0, previews, o.Dir == "")
+}
+
+// gather runs the selected collectors concurrently, applies limits, then
+// fills previews for the survivors.
+func gather(o CollectOpts, perAgent, overall int, fillPrev, global bool) []Session {
 	results := make([][]Session, len(collectors))
 	var wg sync.WaitGroup
 	for i, c := range collectors {
-		wg.Add(1)
-		go func(i int, c collector) {
-			defer wg.Done()
-			rows := call(c)
+		if o.Agent != "" && o.Agent != c.agent {
+			continue
+		}
+		wg.Go(func() {
+			rows := c.read(o.Dir, o.Sub, global, o.Window)
+			if o.Window != (TimeWindow{}) {
+				rows = slices.DeleteFunc(rows, func(row Session) bool { return !o.Window.Contains(row.Mtime) })
+			}
 			sort.SliceStable(rows, func(a, b int) bool { return rows[a].Mtime.After(rows[b].Mtime) })
 			if perAgent > 0 && len(rows) > perAgent {
 				rows = rows[:perAgent]
 			}
 			results[i] = rows
-		}(i, c)
+		})
 	}
 	wg.Wait()
 

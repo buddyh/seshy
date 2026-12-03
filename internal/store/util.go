@@ -4,12 +4,15 @@ package store
 import (
 	"bufio"
 	"database/sql"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 
+	"github.com/klauspost/compress/zstd"
 	_ "modernc.org/sqlite" // pure-Go sqlite driver
 )
 
@@ -31,9 +34,71 @@ func EncodeClaude(abspath string) string {
 	return nonAlnum.ReplaceAllString(abspath, "-")
 }
 
+var rolloutDecoders sync.Pool
+
+type zstdFile struct {
+	io.Reader
+	file    *os.File
+	decoder *zstd.Decoder
+}
+
+func (f *zstdFile) Close() error {
+	if f.decoder != nil {
+		_ = f.decoder.Reset(nil)
+		rolloutDecoders.Put(f.decoder)
+		f.decoder, f.Reader = nil, f.file
+	}
+	return f.file.Close()
+}
+
+// OpenMaybeZstd opens a file, decoding .jsonl.zst streams as they are read.
+func OpenMaybeZstd(path string) (io.ReadCloser, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(path, ".jsonl.zst") {
+		return f, nil
+	}
+	var decoder *zstd.Decoder
+	if cached := rolloutDecoders.Get(); cached != nil {
+		decoder = cached.(*zstd.Decoder)
+		err = decoder.Reset(f)
+	} else {
+		// Callers already parallelize across files and often read one line.
+		decoder, err = zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &zstdFile{Reader: decoder, file: f, decoder: decoder}, nil
+}
+
+// CodexRolloutRoots returns the active and archived Codex transcript stores.
+func CodexRolloutRoots(home string) []string {
+	return []string{filepath.Join(home, ".codex", "sessions"), filepath.Join(home, ".codex", "archived_sessions")}
+}
+
+// WalkCodexRollouts visits plain and compressed rollouts in both stores.
+func WalkCodexRollouts(home string, visit func(path string, info fs.FileInfo)) {
+	for _, root := range CodexRolloutRoots(home) {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !strings.HasPrefix(d.Name(), "rollout-") ||
+				!(strings.HasSuffix(d.Name(), ".jsonl") || strings.HasSuffix(d.Name(), ".jsonl.zst")) {
+				return nil
+			}
+			if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+				visit(path, info)
+			}
+			return nil
+		})
+	}
+}
+
 // FirstLine returns the first line of a file.
 func FirstLine(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := OpenMaybeZstd(path)
 	if err != nil {
 		return "", err
 	}

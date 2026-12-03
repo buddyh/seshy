@@ -2,160 +2,206 @@ package agents
 
 import (
 	"bufio"
-	"os"
-	"regexp"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/buddyh/seshy/internal/store"
 )
 
 // Match is a session whose content matched a search, with an excerpt.
 type Match struct {
 	Session
 	Snippet string `json:"snippet"`
+	score   float64
 }
 
 // SearchOpts configures a content search across sessions.
 type SearchOpts struct {
+	Window     TimeWindow
 	Pattern    string
 	Dir        string // "" = every directory on the machine
 	Sub        bool
 	Agent      string
-	IgnoreCase bool
+	IgnoreCase bool // default term matching always ignores case
 	Regex      bool
-	Limit      int // 0 = all
+	Raw        bool
+	Literal    bool
+	Sort       string // "relevance" (default) or "recent"
+	Limit      int    // 0 = all
 }
 
-// Search scans session contents for Pattern across the selected agents and
-// directories, returning matches newest-first with an excerpt around the first
-// hit. Text stores (Claude/Codex/pi/Droid jsonl, Grok json) are scanned on
-// disk; binary stores (OpenCode/agy SQLite) are matched against their title.
+// Search scans local session stores, returning at most one excerpt per session.
 func Search(o SearchOpts) ([]Match, error) {
-	var re *regexp.Regexp
-	if o.Regex {
-		expr := o.Pattern
-		if o.IgnoreCase {
-			expr = "(?i)" + expr
-		}
-		r, err := regexp.Compile(expr)
-		if err != nil {
-			return nil, err
-		}
-		re = r
+	q, err := compileSearch(o)
+	if err != nil {
+		return nil, err
 	}
-	needle := o.Pattern
-	if o.IgnoreCase {
-		needle = strings.ToLower(needle)
+	switch o.Sort {
+	case "", "recent", "relevance":
+	default:
+		return nil, fmt.Errorf("--sort must be relevance or recent")
 	}
+	recent := o.Sort == "recent"
 
-	match := func(s string) bool {
-		switch {
-		case re != nil:
-			return re.MatchString(s)
-		case o.IgnoreCase:
-			return strings.Contains(strings.ToLower(s), needle)
-		default:
-			return strings.Contains(s, o.Pattern)
-		}
-	}
-	pos := func(line string) int {
-		switch {
-		case re != nil:
-			if loc := re.FindStringIndex(line); loc != nil {
-				return loc[0]
-			}
-			return -1
-		case o.IgnoreCase:
-			return strings.Index(strings.ToLower(line), needle)
-		default:
-			return strings.Index(line, o.Pattern)
-		}
-	}
-
-	var sessions []Session
-	if o.Dir == "" {
-		sessions = CollectIndex()
-	} else {
-		sessions = Collect(o.Dir, 0, o.Sub)
-	}
-	if o.Agent != "" {
-		var f []Session
-		for _, s := range sessions {
-			if s.Tool == o.Agent {
-				f = append(f, s)
-			}
-		}
-		sessions = f
-	}
-
+	sessions := CollectFiltered(CollectOpts{Dir: o.Dir, Sub: o.Sub, Agent: o.Agent, Window: o.Window}, 0, false)
+	now := time.Now()
 	out := make([]Match, len(sessions))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 24)
 	for i, s := range sessions {
-		wg.Add(1)
-		go func(i int, s Session) {
-			defer wg.Done()
-			sem <- struct{}{}
+		sem <- struct{}{}
+		wg.Go(func() {
 			defer func() { <-sem }()
-			if snip, ok := searchOne(s, match, pos); ok {
-				out[i] = Match{Session: s, Snippet: snip}
+			snippet, hits := searchOne(s, q, recent, o.Raw)
+			if hits == 0 {
+				return
 			}
-		}(i, s)
+			score := math.Log2(1 + float64(hits))
+			if s.Preview == "" && (!recent || o.Dir != "") {
+				s.Preview = FirstJSONLUser(s.Path)
+			}
+			if s.Preview != "" && q.index([]byte(s.Preview)) >= 0 {
+				score += 3
+			}
+			score += 2 * math.Exp2(-max(0, now.Sub(s.Mtime).Hours())/(14*24))
+			if !o.Raw {
+				s.Preview = redactText(s.Preview)
+			}
+			out[i] = Match{Session: s, Snippet: snippet, score: score}
+		})
 	}
 	wg.Wait()
 
 	var matches []Match
 	for _, m := range out {
-		if m.Snippet != "" || m.Tool != "" {
+		if m.Tool != "" {
 			matches = append(matches, m)
 		}
 	}
-	sort.SliceStable(matches, func(a, b int) bool { return matches[a].Mtime.After(matches[b].Mtime) })
+	sort.SliceStable(matches, func(a, b int) bool {
+		if !recent && matches[a].score != matches[b].score {
+			return matches[a].score > matches[b].score
+		}
+		return matches[a].Mtime.After(matches[b].Mtime)
+	})
 	if o.Limit > 0 && len(matches) > o.Limit {
 		matches = matches[:o.Limit]
 	}
 	return matches, nil
 }
 
-func searchOne(s Session, match func(string) bool, pos func(string) int) (string, bool) {
-	// SQLite-backed stores aren't usefully grep-able; match the loaded title.
-	if s.Tool == "opencode" || s.Tool == "agy" {
-		if s.Preview != "" && match(s.Preview) {
-			return clean(s.Preview), true
+func searchOne(s Session, q searchQuery, recent, raw bool) (string, int) {
+	// SQLite-backed stores use the already-loaded title.
+	matchTitle := func() (string, int) {
+		if s.Preview != "" {
+			if pos := q.index([]byte(s.Preview)); pos >= 0 {
+				return searchExcerpt(s.Preview, pos, false, raw), 1
+			}
 		}
-		return "", false
+		return "", 0
 	}
-	f, err := os.Open(s.Path)
-	if err != nil {
-		if s.Preview != "" && match(s.Preview) {
-			return clean(s.Preview), true
+	if s.Tool == "gemini" || s.Tool == "agy" {
+		if snippet, hits, ok := searchMessages(s, q, recent, raw); ok && hits > 0 {
+			return snippet, hits
 		}
-		return "", false
+		return matchTitle()
+	}
+	if s.Tool == "opencode" {
+		return matchTitle()
+	}
+	f, err := store.OpenMaybeZstd(s.Path)
+	if err != nil {
+		return matchTitle()
 	}
 	defer f.Close()
+
+	jsonl := strings.HasSuffix(s.Path, ".jsonl") || strings.HasSuffix(s.Path, ".jsonl.zst")
+	conversationOnly := jsonl && q.regex == nil && !q.literal
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	var snippet string
+	hits := 0
 	for sc.Scan() {
-		line := sc.Text()
-		if match(line) {
-			return excerpt(line, pos(line)), true
+		line := sc.Bytes()
+		if conversationOnly && !q.couldMatchRecord(line) {
+			continue
+		}
+		pos := -1
+		var text string
+		if conversationOnly {
+			text = searchRecordText(line)
+			if text == "" {
+				continue
+			}
+			pos = q.index([]byte(text))
+		} else {
+			pos = q.index(line)
+			if pos >= 0 && jsonl && hasSearchBoilerplate(line) {
+				text = searchRecordText(line)
+				if text == "" {
+					continue
+				}
+				pos = q.index([]byte(text))
+			}
+		}
+		if pos < 0 {
+			continue
+		}
+		if hits == 0 {
+			encoded := text == ""
+			if encoded {
+				text = string(line)
+			}
+			snippet = searchExcerpt(text, pos, encoded, raw)
+		}
+		hits++
+		// Cap the hit-count bonus so repeated transcripts cannot dominate.
+		if recent || hits == 12 {
+			break
 		}
 	}
-	return "", false
+	if hits == 0 {
+		return matchTitle()
+	}
+	return snippet, hits
 }
 
-// excerpt returns a cleaned ~150-char window of line centered on idx.
+func hasSearchBoilerplate(line []byte) bool {
+	return bytes.Contains(line, []byte("available_skills")) ||
+		bytes.Contains(line, []byte("system-reminder")) ||
+		bytes.Contains(line, []byte("Global Codex Agent Guidelines"))
+}
+
+func searchRecordText(line []byte) string {
+	var record map[string]any
+	if json.Unmarshal(line, &record) != nil {
+		return ""
+	}
+	_, text := conversationText(record)
+	return text
+}
+
+// excerpt returns a cleaned 150-rune window around idx, a byte position.
 func excerpt(line string, idx int) string {
-	if idx < 0 {
-		return clip(clean(line), 150)
+	start := min(max(0, idx), len(line))
+	for start > 0 && start < len(line) && !utf8.RuneStart(line[start]) {
+		start--
 	}
-	start := idx - 50
-	if start < 0 {
-		start = 0
+	end := start
+	for i := 0; i < 50 && start > 0; i++ {
+		_, width := utf8.DecodeLastRuneInString(line[:start])
+		start -= width
 	}
-	end := idx + 100
-	if end > len(line) {
-		end = len(line)
+	for i := 0; i < 100 && end < len(line); i++ {
+		_, width := utf8.DecodeRuneInString(line[end:])
+		end += width
 	}
 	w := clean(line[start:end])
 	if start > 0 {
@@ -167,12 +213,22 @@ func excerpt(line string, idx int) string {
 	return w
 }
 
-var unescape = strings.NewReplacer(`\n`, " ", `\t`, " ", `\r`, " ", `\"`, `"`, `\\`, `\`)
+// searchExcerpt redacts before clipping so partial credentials cannot escape.
+func searchExcerpt(text string, pos int, encoded, raw bool) string {
+	if encoded {
+		if !raw {
+			text, pos = redactRawFields(text, pos)
+		}
+		text, pos = decodeExcerpt(text, pos)
+	}
+	if !raw {
+		text, pos = redactExcerpt(text, pos)
+	}
+	return excerpt(text, pos)
+}
 
-// clean unescapes common JSON string escapes and flattens whitespace/control
-// chars so a raw JSONL line reads as plain text in an excerpt.
+// clean flattens whitespace and removes control characters from an excerpt.
 func clean(s string) string {
-	s = unescape.Replace(s)
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\t' || r == '\n' || r == '\r':
@@ -186,10 +242,46 @@ func clean(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func clip(s string, n int) string {
-	r := []rune(s)
-	if n > 0 && len(r) > n {
-		return string(r[:n-1]) + "…"
+// searchMessages matches conversation text for stores that are not plain
+// line-oriented transcripts: Gemini CLI chat JSON and Antigravity
+// transcript.jsonl. ok is false when the session has no readable transcript.
+func searchMessages(s Session, q searchQuery, recent, raw bool) (snippet string, hits int, ok bool) {
+	visit := func(m convMessage) bool {
+		pos := q.index([]byte(m.Text))
+		if pos < 0 {
+			return true
+		}
+		if hits == 0 {
+			snippet = searchExcerpt(m.Text, pos, false, raw)
+		}
+		hits++
+		return !(recent || hits == 12)
 	}
-	return s
+	err := eachConversationMessage(s, visit)
+	return snippet, hits, err == nil
+}
+
+// eachConversationMessage streams the user and assistant messages of a
+// Gemini CLI or Antigravity session until visit returns false.
+func eachConversationMessage(s Session, visit func(convMessage) bool) error {
+	switch s.Tool {
+	case "gemini":
+		c, ok := readGeminiChat(s.Path)
+		if !ok {
+			return fmt.Errorf("Gemini chat unreadable")
+		}
+		for _, m := range c.messages() {
+			if !visit(m) {
+				break
+			}
+		}
+		return nil
+	case "agy":
+		p := agyTranscriptPath(s.ID)
+		if p == "" {
+			return fmt.Errorf("Antigravity transcript unavailable")
+		}
+		return agyTranscript(p, visit)
+	}
+	return fmt.Errorf("no conversation reader for %s", s.Tool)
 }

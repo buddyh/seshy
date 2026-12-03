@@ -12,7 +12,7 @@ import (
 	"github.com/buddyh/seshy/internal/store"
 )
 
-func collectGrok(target string, sub, global bool) []Session {
+func collectGrok(target string, sub, global bool, window TimeWindow) []Session {
 	root := filepath.Join(store.Home, ".grok", "sessions")
 	target = store.TrimSlash(target)
 	entries, err := os.ReadDir(root)
@@ -37,7 +37,7 @@ func collectGrok(target string, sub, global bool) []Session {
 		for _, s := range sessions {
 			summ := filepath.Join(sessDir, s.Name(), "summary.json")
 			fi, err := os.Stat(summ)
-			if err != nil {
+			if err != nil || !window.Contains(fi.ModTime()) {
 				continue
 			}
 			var meta struct {
@@ -69,7 +69,7 @@ func collectGrok(target string, sub, global bool) []Session {
 	return out
 }
 
-func collectOpenCode(target string, sub, global bool) []Session {
+func collectOpenCode(target string, sub, global bool, _ TimeWindow) []Session {
 	dbPath := filepath.Join(store.Home, ".local", "share", "opencode", "opencode.db")
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil
@@ -114,18 +114,21 @@ func collectOpenCode(target string, sub, global bool) []Session {
 	return out
 }
 
-func collectAgy(target string, sub, global bool) []Session {
+func collectAgy(target string, sub, global bool, _ TimeWindow) []Session {
 	C := filepath.Join(store.Home, ".gemini", "antigravity-cli")
 	lc := filepath.Join(C, "cache", "last_conversations.json")
-	b, err := os.ReadFile(lc)
-	if err != nil {
-		return nil
-	}
 	var mapping map[string]string
-	if json.Unmarshal(b, &mapping) != nil {
-		return nil
+	if b, err := os.ReadFile(lc); err == nil {
+		if json.Unmarshal(b, &mapping) != nil {
+			mapping = nil
+		}
 	}
 	target = store.TrimSlash(target)
+	seen := map[string]bool{}
+	dirOf := map[string]string{}
+	for cwd, cid := range mapping {
+		dirOf[cid] = store.TrimSlash(cwd)
+	}
 	hist := agyHistory(C)
 	var out []Session
 	for cwd, cid := range mapping {
@@ -133,6 +136,7 @@ func collectAgy(target string, sub, global bool) []Session {
 		if !global && cwd != target && !(sub && strings.HasPrefix(cwd, target+"/")) {
 			continue
 		}
+		seen[cid] = true
 		dbp := filepath.Join(C, "conversations", cid+".db")
 		mtime := time.Now()
 		if fi, err := os.Stat(dbp); err == nil {
@@ -145,7 +149,9 @@ func collectAgy(target string, sub, global bool) []Session {
 			Preview: hist[cwd].display, preFilled: true,
 		})
 	}
-	return out
+	// Conversations beyond each directory's latest one, and IDE conversations,
+	// are found through their transcript.jsonl.
+	return append(out, agyBrainSessions(seen, dirOf, target, sub, global)...)
 }
 
 type agyEntry struct {

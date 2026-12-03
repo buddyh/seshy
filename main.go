@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/buddyh/seshy/internal/agents"
 	"github.com/buddyh/seshy/internal/config"
@@ -159,11 +160,20 @@ func main() {
 		Short: "List sessions (table for humans, JSON when piped)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
 			target := resolveTarget(args)
-			renderList(target, collect(target))
+			ss := agents.CollectFiltered(agents.CollectOpts{
+				Dir: target, Sub: flagAll, Agent: flagAgent, Window: window,
+			}, flagNum, true)
+			renderList(target, ss)
 			return nil
 		},
 	}
+
+	attachTimeFlags(listCmd)
 
 	summaryCmd := &cobra.Command{
 		Use:   "summary [path]",
@@ -220,7 +230,11 @@ func main() {
 			"file contents. A fast index for search skills and pipelines (use --agent to scope).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ss := filterAgent(agents.CollectIndex())
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
+			ss := agents.CollectFiltered(agents.CollectOpts{Agent: flagAgent, Window: window}, 0, false)
 			if flagFormat == "ndjson" {
 				render.NDJSON(os.Stdout, ss)
 			} else {
@@ -230,20 +244,32 @@ func main() {
 		},
 	}
 
-	var flagISearch, flagRegex bool
+	attachTimeFlags(sessionsCmd)
+
+	var flagISearch, flagRegex, flagLiteral, flagSearchRaw bool
+	var flagSearchSort string
 	searchCmd := &cobra.Command{
 		Use:   "search <pattern> [path]",
 		Short: "Search session contents across agents (excerpt + resume per hit)",
-		Long: "Search the contents of past sessions across every agent for a pattern. " +
+		Long: "Find messages containing every term, ignoring case. Use quotes inside the pattern " +
+			"to match an exact phrase, or use --literal or --regex to search raw records. " +
 			"Global by default; pass a path (or -C) to scope to a directory. Prints a table " +
 			"with an excerpt and resume command per hit, or JSON when piped (--format json).",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := timeWindow(cmd, time.Now())
+			if err != nil {
+				return err
+			}
 			o := agents.SearchOpts{
+				Window:     window,
 				Pattern:    args[0],
 				Agent:      flagAgent,
 				IgnoreCase: flagISearch,
 				Regex:      flagRegex,
+				Literal:    flagLiteral,
+				Raw:        flagSearchRaw,
+				Sort:       flagSearchSort,
 				Sub:        flagAll,
 				Limit:      flagNum,
 			}
@@ -263,8 +289,40 @@ func main() {
 			return nil
 		},
 	}
-	searchCmd.Flags().BoolVarP(&flagISearch, "ignore-case", "i", false, "case-insensitive match")
+	searchCmd.Flags().BoolVarP(&flagISearch, "ignore-case", "i", false, "ignore case in --literal and --regex (term search already ignores it)")
 	searchCmd.Flags().BoolVar(&flagRegex, "regex", false, "treat the pattern as a regular expression")
+	searchCmd.Flags().BoolVar(&flagLiteral, "literal", false, "match the pattern as one literal substring")
+	searchCmd.Flags().BoolVar(&flagSearchRaw, "raw", false, "include credentials in excerpts and previews")
+	searchCmd.Flags().StringVar(&flagSearchSort, "sort", "relevance", "sort by relevance or recent")
+
+	attachTimeFlags(searchCmd)
+
+	var flagViewAround string
+	var flagViewContext int
+	var flagViewRaw bool
+	viewCmd := &cobra.Command{
+		Use:   "view <id>",
+		Short: "Show conversation turns around a match or the latest turn",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			scope := agents.CollectOpts{Agent: flagAgent, Sub: flagAll}
+			if flagCwd != "" {
+				scope.Dir = resolveTarget(nil)
+			}
+			view, err := agents.View(agents.ViewOpts{
+				ID: args[0], Around: flagViewAround, Context: flagViewContext, Scope: scope, Raw: flagViewRaw,
+			})
+			if err != nil {
+				return err
+			}
+			return render.View(os.Stdout, view, pickFormat())
+		},
+	}
+	viewCmd.Flags().StringVar(&flagViewAround, "around", "", "anchor on the first turn matching these search terms")
+	viewCmd.Flags().IntVarP(&flagViewContext, "context", "C", 3, "number of turns before and after the anchor")
+	viewCmd.Flags().BoolVar(&flagViewRaw, "raw", false, "include credentials in conversation turns")
+	// Shadow the inherited shorthand so -C selects context on view.
+	viewCmd.Flags().StringVar(&flagCwd, "cwd", "", "scope to a project directory")
 
 	configCmd := &cobra.Command{
 		Use:   "config",
@@ -319,7 +377,7 @@ func main() {
 	}
 	configCmd.AddCommand(configSetCmd)
 
-	root.AddCommand(listCmd, summaryCmd, lastCmd, allCmd, sessionsCmd, searchCmd, configCmd, wrappedCmd, newRetentionCmd())
+	root.AddCommand(listCmd, summaryCmd, lastCmd, allCmd, sessionsCmd, searchCmd, viewCmd, configCmd, wrappedCmd, newRetentionCmd(), newMCPCommand())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
