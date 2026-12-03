@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/buddyh/seshy/internal/store"
@@ -28,9 +29,6 @@ func collectGemini(target string, sub, global bool, window TimeWindow) []Session
 			continue
 		}
 		cwd := geminiProjectDir(filepath.Join(root, e.Name()), e.Name(), known)
-		if !global && (cwd == "" || (cwd != target && !(sub && strings.HasPrefix(cwd, target+"/")))) {
-			continue
-		}
 		files, _ := filepath.Glob(filepath.Join(root, e.Name(), "chats", "session-*.json"))
 		for _, p := range files {
 			fi, err := os.Stat(p)
@@ -55,6 +53,34 @@ func collectGemini(target string, sub, global bool, window TimeWindow) []Session
 				s.Msgs++
 			}
 			out = append(out, s)
+		}
+	}
+	// Gemini keeps copies of one chat under both slug and hash folders.
+	// Deduplicate before scoping so a copy with a known directory can win.
+	out = dedupGemini(out)
+	if global {
+		return out
+	}
+	return slices.DeleteFunc(out, func(s Session) bool {
+		return s.Dir == "" || (s.Dir != target && !(sub && strings.HasPrefix(s.Dir, target+"/")))
+	})
+}
+
+// dedupGemini keeps one row per session ID: the one with a known directory,
+// then the most recently modified.
+func dedupGemini(rows []Session) []Session {
+	best := map[string]int{}
+	var out []Session
+	for _, s := range rows {
+		i, seen := best[s.ID]
+		if !seen {
+			best[s.ID] = len(out)
+			out = append(out, s)
+			continue
+		}
+		cur := out[i]
+		if (cur.Dir == "" && s.Dir != "") || ((cur.Dir == "") == (s.Dir == "") && s.Mtime.After(cur.Mtime)) {
+			out[i] = s
 		}
 	}
 	return out
