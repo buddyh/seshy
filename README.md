@@ -33,7 +33,7 @@ config when you want to hide headless runs.
 
 ## Supported agents
 
-seshy reads sessions from seven coding agents and shows them in one unified list:
+seshy reads sessions from eight coding agents and shows them in one unified list:
 
 | Agent | Vendor | Resume command |
 | --- | --- | --- |
@@ -43,12 +43,26 @@ seshy reads sessions from seven coding agents and shows them in one unified list
 | pi | coding agent | `pi --session <path>` |
 | OpenCode | opencode | `opencode -s <id>` |
 | Antigravity | Google | `agy --conversation=<id>` |
+| Gemini CLI | Google | `gemini --resume <id>` |
 | Droid | Factory | `droid --resume <id>` |
 
 Each agent's session store is read natively, concurrently, and read-only.
 
-`seshy retention` covers three more stores (Gemini CLI, Cursor CLI, Copilot CLI) that
-don't have resume support yet.
+Antigravity conversations are found through the CLI's last-conversation map and through
+`brain/<id>/.system_generated/logs/transcript.jsonl` in the CLI (`~/.gemini/antigravity-cli`)
+and IDE (`~/.gemini/antigravity`, `~/.gemini/antigravity-ide`) stores. Search covers the user
+and assistant text of those transcripts, not tool steps. Conversations known only from the
+transcript have no working directory unless the CLI map names one, so they appear in
+machine-wide searches but not in per-directory listings.
+
+Gemini CLI chats (`~/.gemini/tmp/*/chats/session-*.json`) are searched by message text.
+The working directory comes from the project's `.project_root`, or from `~/.gemini/projects.json`.
+`gemini --resume <id>` takes the session UUID and looks it up among the chats of the current
+project, so seshy runs it from the session's directory. Sessions without a known directory
+cannot be resumed this way. The MCP/ChatGPT plugin does not serve Gemini CLI chats.
+
+`seshy retention` covers two more stores (Cursor CLI, Copilot CLI) that
+don't have session support yet.
 
 ## Install
 
@@ -219,7 +233,7 @@ you opt out.
 ```
 -C, --cwd <dir>       target directory (default: current dir)
     --all             include subdirectories
-    --agent <name>    filter to one agent (claude|codex|grok|pi|opencode|agy|droid)
+    --agent <name>    filter to one agent (claude|codex|grok|pi|opencode|agy|droid|gemini)
 -n, --num <int>       max sessions per agent (default 10; 'all' defaults to 20)
 -o, --format <fmt>    output: table | json | ndjson
 ```
