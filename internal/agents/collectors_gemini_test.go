@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buddyh/seshy/internal/store"
 )
@@ -112,5 +113,32 @@ func TestCollectAndSearchAgyTranscripts(t *testing.T) {
 		if m, _ := Search(SearchOpts{Pattern: pattern, Agent: "agy"}); len(m) != 0 {
 			t.Fatalf("%q is tool or metadata text and must not match: %+v", pattern, m)
 		}
+	}
+}
+
+func TestGeminiDuplicateChatsPreferKnownDirectory(t *testing.T) {
+	home := testHome(t)
+	proj := "/work/demo"
+	sum := sha256.Sum256([]byte(proj))
+	hash := hex.EncodeToString(sum[:])
+	writeTestFile(t, filepath.Join(home, ".gemini", "tmp", hash, "chats", "session-2026-01-01T00-00-11111111.json"), geminiChatFixture)
+	// Unknown-directory copy of the same chat, newer on disk.
+	other := filepath.Join(home, ".gemini", "tmp", "orphan", "chats", "session-2026-01-01T00-00-11111111.json")
+	writeTestFile(t, other, geminiChatFixture)
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(other, future, future); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, ".gemini", "projects.json"), `{"projects":{"/work/demo":"demo"}}`)
+
+	all := CollectFiltered(CollectOpts{Agent: "gemini"}, 0, false)
+	if len(all) != 1 || all[0].Dir != proj {
+		t.Fatalf("want one row with the known directory, got %+v", all)
+	}
+	if m, _ := Search(SearchOpts{Pattern: "quokka capacity", Agent: "gemini"}); len(m) != 1 {
+		t.Fatalf("search double-counted: %d", len(m))
+	}
+	if scoped := CollectFiltered(CollectOpts{Dir: proj, Agent: "gemini"}, 0, false); len(scoped) != 1 {
+		t.Fatalf("scoped listing = %+v", scoped)
 	}
 }
