@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -129,14 +130,18 @@ func claudeHeadless(path string) bool {
 //
 // We recover the true path by resolving the encoded name against the
 // filesystem: at each level we look for the real child directory whose own
-// encoded form matches the next run of tokens. This is exact whenever the
-// directory still exists on disk; otherwise we fall back to the naive decode.
+// encoded form matches the next run of tokens. We fall back to a slash decode
+// when the directory is missing or we reach a macOS privacy-sensitive folder.
 func claudeDir(folder string) string {
 	enc := strings.TrimPrefix(folder, "-")
 	if enc == "" {
 		return "/"
 	}
-	if p, ok := resolveClaude("/", strings.Split(enc, "-")); ok {
+	var protectedHome string
+	if runtime.GOOS == "darwin" {
+		protectedHome, _ = os.UserHomeDir()
+	}
+	if p, ok := resolveClaude("/", strings.Split(enc, "-"), protectedHome); ok {
 		return p
 	}
 	return "/" + strings.ReplaceAll(enc, "-", "/")
@@ -172,9 +177,18 @@ func encChildren(base string) []encChild {
 // each real subdirectory against the tokens it would encode to. Longer matches
 // are tried first (so "monitor-sizer" wins over a sibling "monitor"), with
 // backtracking. Returns the resolved path once every token is consumed.
-func resolveClaude(base string, tokens []string) (string, bool) {
+func resolveClaude(base string, tokens []string, protectedHome string) (string, bool) {
 	if len(tokens) == 0 {
 		return base, true
+	}
+	if protectedHome != "" {
+		rel, _ := filepath.Rel(protectedHome, base)
+		switch rel {
+		case "Desktop", "Documents", "Downloads", "Library/Mobile Documents":
+			// ReadDir can wait for a macOS privacy prompt. Keep the resolved
+			// prefix and decode the rest without opening the directory.
+			return filepath.Join(base, strings.Join(tokens, "/")), true
+		}
 	}
 	cands := encChildren(base)
 	// Prefer children that consume more tokens to minimize backtracking.
@@ -194,7 +208,7 @@ func resolveClaude(base string, tokens []string) (string, bool) {
 		if !match {
 			continue
 		}
-		if p, ok := resolveClaude(filepath.Join(base, c.name), tokens[n:]); ok {
+		if p, ok := resolveClaude(filepath.Join(base, c.name), tokens[n:], protectedHome); ok {
 			return p, true
 		}
 	}
